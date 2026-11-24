@@ -7,15 +7,21 @@ import { authenticate } from "../../middleware/auth";
 export const payrollRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   app.addHook("preHandler", authenticate);
 
-  // Get user payslips summary
-  app.get("/payslips", async (request, reply) => {
+  // Get user payslips summary (Paginated, latest first)
+  app.get<{
+    Querystring: { limit?: number; offset?: number };
+  }>("/payslips", async (request, reply) => {
     const userId = request.user.userId;
+    const limit = Math.min(Math.max(1, Number(request.query?.limit) || 24), 100);
+    const offset = Math.max(0, Number(request.query?.offset) || 0);
 
     const list = await db
       .select()
       .from(payslips)
       .where(eq(payslips.userId, userId))
-      .orderBy(desc(payslips.payDate));
+      .orderBy(desc(payslips.payDate))
+      .limit(limit)
+      .offset(offset);
 
     const mapped = list.map((p) => ({
       id: p.id,
@@ -39,7 +45,9 @@ export const payrollRoutes: FastifyPluginAsync = async (app: FastifyInstance) =>
   }>("/payslips/:id", async (request, reply) => {
     const { id } = request.params;
     const { userId, role } = request.user;
-    const isStaffOrAdmin = ["admin", "payroll", "hr"].includes(role);
+    const isStaffOrAdmin =
+      Boolean(request.user.isOrgAdmin) ||
+      ["admin", "payroll", "finance", "hr", "director", "c_level", "org_admin"].includes(role);
 
     const conditions = [eq(payslips.id, id)];
     // Enforce ownership: Non-admins can strictly only fetch their own payslips

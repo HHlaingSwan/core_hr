@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { View, Text, Pressable, TextInput, Image } from "react-native";
+import React, { useState, useEffect } from "react";
+import { View, Text, Pressable, TextInput, Image, RefreshControl } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Animated, {
   useSharedValue,
@@ -13,23 +13,41 @@ import {
   ChevronRight,
 } from "lucide-react-native";
 
-import { useAuthStore, useLeaveStore } from "../../stores";
+import {
+  useAuthStore,
+  useLeaveStore,
+  useEmployeeStore,
+  useToastStore,
+} from "../../stores";
 import { JuniorLeave, TeamMemberPresence } from "../../types/home";
-import { mockTeamPresence } from "../../api/mockData";
 import { CollapsibleHeader } from "../../components/common/CollapsibleHeader";
+import { ApiErrorView } from "../../components/common/ApiErrorView";
+import { TeamRosterSkeleton } from "../../components/common/SkeletonLoader";
 import { LeaveReviewSheet } from "../../components/team/LeaveReviewSheet";
 import { ColleagueProfileSheet } from "../../components/team/ColleagueProfileSheet";
 
-// Full team roster for the directory
-const fullDirectory: TeamMemberPresence[] = mockTeamPresence;
-
 export default function TeamScreen() {
   const { role } = useAuthStore();
+  const { showToast } = useToastStore();
   const isManager = role === "Manager";
 
-  const { juniorLeaves, decideLeave } = useLeaveStore();
+  const { juniorLeaves, decideLeave, fetchPendingApprovals } = useLeaveStore();
+  const {
+    teamRoster,
+    fetchDirectory,
+    isLoading: isRosterLoading,
+    error: employeeError,
+  } = useEmployeeStore();
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+
+  useEffect(() => {
+    fetchDirectory();
+    if (isManager) {
+      fetchPendingApprovals();
+    }
+  }, [isManager, fetchPendingApprovals, fetchDirectory]);
 
   // Selected leave request for Bottom Sheet modal review (manager only)
   const [activeReviewLeave, setActiveReviewLeave] = useState<JuniorLeave | null>(
@@ -48,8 +66,22 @@ export default function TeamScreen() {
     },
   });
 
-  // Filter roster by search text across name, role, and department
-  const filteredTeam = fullDirectory.filter((member) => {
+  const onRefresh = () => {
+    setRefreshing(true);
+    const promises: Promise<any>[] = [fetchDirectory(searchQuery)];
+    if (isManager) {
+      promises.push(fetchPendingApprovals());
+    }
+    Promise.all(promises).finally(() => setRefreshing(false));
+  };
+
+  const handleSearchChange = (text: string) => {
+    setSearchQuery(text);
+    fetchDirectory(text);
+  };
+
+  // Filter live database roster
+  const filteredTeam = teamRoster.filter((member) => {
     const q = searchQuery.toLowerCase().trim();
     if (!q) return true;
     return (
@@ -74,15 +106,44 @@ export default function TeamScreen() {
     }
   };
 
-  const handleApprove = (id: string) => {
-    decideLeave(id, "Approved");
-    setActiveReviewLeave(null);
+  const handleApprove = async (id: string) => {
+    const success = await decideLeave(id, "Approved");
+    if (success) {
+      showToast("Leave request approved successfully", "success");
+      setActiveReviewLeave(null);
+    } else {
+      const err = useLeaveStore.getState().error;
+      showToast(err || "Failed to approve leave request", "warning");
+    }
   };
 
-  const handleConfirmDecline = (id: string, reason: string) => {
-    decideLeave(id, "Declined", reason);
-    setActiveReviewLeave(null);
+  const handleConfirmDecline = async (id: string, reason: string) => {
+    const success = await decideLeave(id, "Declined", reason);
+    if (success) {
+      showToast("Leave request declined", "info");
+      setActiveReviewLeave(null);
+    } else {
+      const err = useLeaveStore.getState().error;
+      showToast(err || "Failed to decline leave request", "warning");
+    }
   };
+
+  if (employeeError && teamRoster.length === 0 && !isRosterLoading) {
+    return (
+      <SafeAreaView edges={["top"]} className="flex-1 bg-surface-background">
+        <CollapsibleHeader
+          title="Team"
+          subtitle="Live presence, colleagues & authorizations"
+          scrollY={scrollY}
+        />
+        <ApiErrorView
+          title="Unable to Load Team Directory"
+          message={employeeError}
+          onRetry={() => fetchDirectory()}
+        />
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView edges={["top"]} className="flex-1 bg-surface-background">
@@ -98,6 +159,11 @@ export default function TeamScreen() {
         onScroll={scrollHandler}
         scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+        }
         contentContainerStyle={{
           paddingHorizontal: 16,
           paddingTop: 8,
@@ -110,37 +176,52 @@ export default function TeamScreen() {
           <Search size={16} color="#475569" />
           <TextInput
             value={searchQuery}
-            onChangeText={setSearchQuery}
+            onChangeText={handleSearchChange}
             placeholder="Search colleagues by name, role, department..."
             placeholderTextColor="#94A3B8"
             className="flex-1 text-sm text-[#0F172A] p-0"
           />
           {searchQuery.length > 0 && (
-            <Pressable onPress={() => setSearchQuery("")} hitSlop={6}>
+            <Pressable onPress={() => handleSearchChange("")} hitSlop={6}>
               <X size={15} color="#94A3B8" />
             </Pressable>
           )}
         </View>
 
         {/* SINGLE UNIFIED TEAM ROSTER CONTAINER */}
-        <View className="bg-white border border-[#E2E5E9] rounded-3xl p-5 shadow-sm shadow-slate-900/5 gap-3.5">
-          {/* Header */}
-          <View className="flex-row items-center justify-between pb-3 border-b border-[#EEF2F6]">
-            <View className="flex-row items-center gap-2">
-              <Users size={16} color="#475569" />
-              <Text className="text-xs font-bold text-[#475569] uppercase tracking-wider">
-                Team Roster ({filteredTeam.length})
-              </Text>
+        {isRosterLoading && teamRoster.length === 0 ? (
+          <TeamRosterSkeleton />
+        ) : (
+          <View className="bg-white border border-[#E2E5E9] rounded-3xl p-5 shadow-sm shadow-slate-900/5 gap-3.5">
+            {/* Header */}
+            <View className="flex-row items-center justify-between pb-3 border-b border-[#EEF2F6]">
+              <View className="flex-row items-center gap-2">
+                <Users size={16} color="#475569" />
+                <Text className="text-xs font-bold text-[#475569] uppercase tracking-wider">
+                  Team Roster ({filteredTeam.length})
+                </Text>
+              </View>
+
+              {isManager && (
+                <Text className="text-[11px] font-medium text-[#94A3B8]">
+                  Tap for details
+                </Text>
+              )}
             </View>
 
-            {isManager && (
-              <Text className="text-[11px] font-medium text-[#94A3B8]">
-                Tap for details
-              </Text>
-            )}
-          </View>
-
-          {filteredTeam.map((member, index) => {
+            {filteredTeam.length === 0 ? (
+              <View className="py-10 items-center justify-center gap-1.5">
+                <Text className="text-sm font-bold text-slate-800 text-center">
+                  No colleagues found
+                </Text>
+                <Text className="text-xs text-slate-500 text-center max-w-[240px]">
+                  {searchQuery.trim()
+                    ? `No team members match "${searchQuery}". Try a different name or department.`
+                    : "Your team directory is currently empty."}
+                </Text>
+              </View>
+            ) : (
+              filteredTeam.map((member, index) => {
             const initials = member.name
               .split(" ")
               .map((n) => n[0])
@@ -310,8 +391,10 @@ export default function TeamScreen() {
                 )}
               </View>
             );
-          })}
+          })
+        )}
         </View>
+      )}
       </Animated.ScrollView>
 
       {/* 3. MANAGER LEAVE REVIEW & DECLINE SHEET */}

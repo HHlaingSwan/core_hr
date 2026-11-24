@@ -4,6 +4,8 @@ import { db } from "../../db/index";
 import { leaveBalances, leaveRequests, leaveAuditLogs, publicHolidays } from "../../db/schema/leaves";
 import { users } from "../../db/schema/users";
 import { authenticate, authorize } from "../../middleware/auth";
+import { cacheService } from "../../services/cache.service";
+import { queueService } from "../../services/queue.service";
 
 // Exclude Saturdays, Sundays, and Myanmar Gazette Public Holidays from leave deduction
 function calculateWorkingDays(
@@ -34,28 +36,35 @@ function calculateWorkingDays(
 export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   app.addHook("preHandler", authenticate);
 
-  // 1. Get user leave balances
+  // 1. Get user leave balances (Cache-Aside via Redis with 15-min TTL)
   app.get("/balances", async (request, reply) => {
     const userId = request.user.userId;
+    const cacheKey = `omni:leaves:balances:${userId}`;
 
-    const balances = await db
-      .select()
-      .from(leaveBalances)
-      .where(eq(leaveBalances.userId, userId));
+    const mapped = await cacheService.getOrSet(
+      cacheKey,
+      async () => {
+        const balances = await db
+          .select()
+          .from(leaveBalances)
+          .where(eq(leaveBalances.userId, userId));
 
-    const mapped = balances.map((b) => {
-      const allocated = parseFloat(b.allocatedDays);
-      const used = parseFloat(b.usedDays);
-      const pending = parseFloat(b.pendingDays);
-      const available = Math.max(0, allocated - used - pending);
-      return {
-        leaveType: b.leaveType,
-        allocatedDays: allocated,
-        usedDays: used,
-        pendingDays: pending,
-        availableDays: available,
-      };
-    });
+        return balances.map((b) => {
+          const allocated = parseFloat(b.allocatedDays);
+          const used = parseFloat(b.usedDays);
+          const pending = parseFloat(b.pendingDays);
+          const available = Math.max(0, allocated - used - pending);
+          return {
+            leaveType: b.leaveType,
+            allocatedDays: allocated,
+            usedDays: used,
+            pendingDays: pending,
+            availableDays: available,
+          };
+        });
+      },
+      900 // 15-minute TTL
+    );
 
     return reply.send(mapped);
   });
@@ -260,6 +269,22 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
       return newRequest;
     });
 
+    // Invalidate leave balances cache in Redis
+    await cacheService.del(`omni:leaves:balances:${userId}`);
+
+    // If approver assigned, enqueue official push notification to manager
+    if (created.approverId && orgId) {
+      await queueService.enqueue({
+        orgId,
+        recipientUserIds: [created.approverId],
+        title: "📝 Leave Request Submitted",
+        body: `${user.name} submitted a ${created.leaveType} leave request (${created.startDate} to ${created.endDate}).`,
+        category: "approvals",
+        data: { actionRoute: "/leaves", requestId: created.id },
+        persist: true, // Official record saved to inbox
+      });
+    }
+
     return reply.status(201).send({
       id: created.id,
       code: created.code,
@@ -438,6 +463,22 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
 
     const [user] = await db.select().from(users).where(eq(users.id, updated.userId)).limit(1);
 
+    // Invalidate leave balances cache in Redis for the target employee
+    await cacheService.del(`omni:leaves:balances:${updated.userId}`);
+
+    // Enqueue official push notification to the requesting employee
+    if (orgId && updated.userId) {
+      await queueService.enqueue({
+        orgId,
+        recipientUserIds: [updated.userId],
+        title: action === "Approve" ? "✅ Leave Request Approved" : "❌ Leave Request Rejected",
+        body: `Your ${updated.leaveType} leave request (${req.startDate} to ${req.endDate}) has been ${action === "Approve" ? "approved" : "rejected"}.`,
+        category: "approvals",
+        data: { actionRoute: "/leaves", requestId: updated.id },
+        persist: true, // Official record saved to inbox
+      });
+    }
+
     return reply.send({
       id: updated.id,
       code: updated.code,
@@ -457,7 +498,7 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
   // 6. GET /api/audit-logs (tenant immutable audit logs for Admin and Line Managers)
   app.get(
     "/audit-logs",
-    { preHandler: [authenticate, authorize(["admin", "manager", "hr"])] },
+    { preHandler: [authenticate, authorize(["admin", "manager", "hr", "c_level"])] },
     async (request, reply) => {
       const orgId = request.user.orgId;
       if (!orgId) {

@@ -8,12 +8,14 @@ import { authenticate, authorize } from "../../middleware/auth";
 export const claimsRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   app.addHook("preHandler", authenticate);
 
-  // 1. Get Expense Claims (Scoped to Organization, Role & IDOR protected)
+  // 1. Get Expense Claims (Scoped to Organization, Role & IDOR protected with Pagination)
   app.get<{
-    Querystring: { status?: string };
+    Querystring: { status?: string; limit?: number; offset?: number };
   }>("/", async (request, reply) => {
     const { userId, orgId, role } = request.user;
     const { status } = request.query;
+    const limit = Math.min(Math.max(1, Number(request.query?.limit) || 50), 100);
+    const offset = Math.max(0, Number(request.query?.offset) || 0);
 
     if (!orgId) {
       return reply.status(400).send({ message: "User is not associated with an organization" });
@@ -51,7 +53,9 @@ export const claimsRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
       .from(expenseClaims)
       .innerJoin(users, eq(expenseClaims.userId, users.id))
       .where(and(...conditions))
-      .orderBy(desc(expenseClaims.createdAt));
+      .orderBy(desc(expenseClaims.createdAt))
+      .limit(limit)
+      .offset(offset);
 
     const mapped = list.map((c) => ({
       ...c,
@@ -124,7 +128,7 @@ export const claimsRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
       status: "Approved" | "Rejected" | "Reimbursed";
       notes?: string;
     };
-  }>("/:id/review", { preHandler: [authorize(["admin", "hr", "manager", "payroll"])] }, async (request, reply) => {
+  }>("/:id/review", { preHandler: [authorize(["admin", "hr", "manager", "payroll", "finance", "c_level"])] }, async (request, reply) => {
     const { id } = request.params;
     const { orgId } = request.user;
     const { status, notes } = request.body || {};

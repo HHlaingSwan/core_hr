@@ -7,7 +7,6 @@ import {
   Pressable,
   Image,
   ScrollView,
-  KeyboardAvoidingView,
   Keyboard,
   TouchableWithoutFeedback,
   Animated,
@@ -336,24 +335,21 @@ export function RequestLeaveSheet({
           />
         </TouchableWithoutFeedback>
 
-        {/* Sheet Card with Keyboard Avoidance */}
-        <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
-          style={{ width: "100%" }}
+        {/* Sheet Card with Universal Keyboard Elevation */}
+        <Animated.View
+          style={{
+            maxHeight: keyboardHeight > 0 ? sheetHeight - keyboardHeight : sheetHeight,
+            transform: [{ translateY }],
+            borderTopLeftRadius: 32,
+            borderTopRightRadius: 32,
+            ...Platform.select({
+              ios: { borderCurve: "continuous" },
+              default: {},
+            }),
+            marginBottom: keyboardHeight,
+          }}
+          className="bg-surface-card border-t border-surface-border shadow-2xl shadow-black/25 overflow-hidden flex-col w-full"
         >
-          <Animated.View
-            style={{
-              maxHeight: sheetHeight,
-              transform: [{ translateY }],
-              borderTopLeftRadius: 32,
-              borderTopRightRadius: 32,
-              ...Platform.select({
-                ios: { borderCurve: "continuous" },
-                default: {},
-              }),
-            }}
-            className="bg-surface-card border-t border-surface-border shadow-2xl shadow-black/25 overflow-hidden flex-col"
-          >
             {/* Native Drag Handle */}
             <View
               {...panResponder.panHandlers}
@@ -380,11 +376,11 @@ export function RequestLeaveSheet({
               ref={scrollViewRef}
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
-              automaticallyAdjustKeyboardInsets={true}
+              keyboardDismissMode="on-drag"
               contentContainerStyle={{
                 paddingHorizontal: 20,
                 paddingTop: 16,
-                paddingBottom: 20,
+                paddingBottom: keyboardHeight > 0 ? 140 : 32,
                 gap: 16,
               }}
             >
@@ -625,7 +621,7 @@ export function RequestLeaveSheet({
               style={{
                 paddingBottom:
                   keyboardHeight > 0
-                    ? keyboardHeight + 8
+                    ? 12
                     : Math.max(insets.bottom, 16) + 6,
               }}
               className="px-5 pt-3 border-t border-surface-border bg-surface-card"
@@ -661,7 +657,6 @@ export function RequestLeaveSheet({
               </Pressable>
             </View>
           </Animated.View>
-        </KeyboardAvoidingView>
       </View>
     </Modal>
   );

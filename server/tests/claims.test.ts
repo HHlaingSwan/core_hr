@@ -59,11 +59,11 @@ describe('Expense Claims API Integration Pipeline', () => {
         authorization: `Bearer ${employeeToken}`,
       },
       payload: {
-        title: 'Client Lunch in Bahan Township',
+        title: '[#UNITTEST#] Client Lunch in Bahan Township',
         category: 'Meals',
         amount: 45000,
         expenseDate: '2026-10-25',
-        notes: 'Strategic client meeting catering',
+        notes: '[#UNITTEST#] Strategic client meeting catering',
       },
     });
 

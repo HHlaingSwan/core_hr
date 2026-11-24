@@ -42,4 +42,5 @@ export interface ReviewLeaveRequestDto {
   id: string;
   action: 'Approve' | 'Reject';
   comment?: string;
+  version?: number;
 }

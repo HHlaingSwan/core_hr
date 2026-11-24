@@ -38,11 +38,8 @@ export default function ProfileScreen() {
   const [isBiometricEnabled, setIsBiometricEnabled] = useState(true);
   const [biometricTypeLabel, setBiometricTypeLabel] =
     useState("Biometric Login");
-  const [imageError, setImageError] = useState(false);
-
-  useEffect(() => {
-    setImageError(false);
-  }, [user?.avatarUrl]);
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
+  const isImageValid = !!user?.avatarUrl && failedAvatarUrl !== user.avatarUrl;
 
   useEffect(() => {
     (async () => {
@@ -242,13 +239,14 @@ export default function ProfileScreen() {
             className="w-[104px] h-[104px] rounded-full bg-slate-100 items-center justify-center p-1 border-2 border-white shadow-md shadow-slate-900/10"
           >
             <View className="w-full h-full rounded-full overflow-hidden bg-slate-200">
-              {user?.avatarUrl && !imageError ? (
+              {isImageValid ? (
                 <Image
-                  source={{ uri: user.avatarUrl }}
+                  key={user?.avatarUrl}
+                  source={{ uri: user?.avatarUrl }}
                   style={{ width: "100%", height: "100%" }}
                   contentFit="cover"
                   transition={200}
-                  onError={() => setImageError(true)}
+                  onError={() => setFailedAvatarUrl(user?.avatarUrl || null)}
                 />
               ) : (
                 <View className="w-full h-full bg-brand-primary items-center justify-center">
@@ -407,7 +405,7 @@ export default function ProfileScreen() {
 
           {/* Payroll & Payslips */}
           <Pressable
-            onPress={() => router.push("/payroll")}
+            onPress={() => router.push("/(tabs)/payroll" as any)}
             hitSlop={6}
             className="flex-row items-center justify-between pt-3.5 border-t border-surface-border/70 active:opacity-75"
             accessibilityRole="button"

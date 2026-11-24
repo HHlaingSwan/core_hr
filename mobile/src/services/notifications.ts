@@ -1,0 +1,115 @@
+import { Platform } from 'react-native';
+import * as Notifications from 'expo-notifications';
+import * as Device from 'expo-device';
+import Constants from 'expo-constants';
+import { notificationsApi } from '../api/notificationsApi';
+
+// 1. Configure foreground notification display behavior (guarded for Expo Go)
+try {
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowAlert: true,
+      shouldShowBanner: true,
+      shouldShowList: true,
+      shouldPlaySound: true,
+      shouldSetBadge: true,
+    }),
+  });
+} catch {
+  // Gracefully ignore in environments where handler registration is limited
+}
+
+/**
+ * Requests push notification permissions from the OS, obtains the
+ * ExpoPushToken, and registers it with the Omni HR Fastify backend.
+ * Safely guarded for Expo Go on Android SDK 53+.
+ */
+export async function registerForPushNotificationsAsync(): Promise<string | null> {
+  let token: string | null = null;
+
+  try {
+    // Android requires an explicit Notification Channel in production/dev builds
+    if (Platform.OS === 'android') {
+      try {
+        await Notifications.setNotificationChannelAsync('default', {
+          name: 'Default Omni HR Channel',
+          importance: Notifications.AndroidImportance.MAX,
+          vibrationPattern: [0, 250, 250, 250],
+          lightColor: '#4F46E5',
+        });
+      } catch (channelError) {
+        // In Expo Go on Android SDK 53+, notification channels are disabled by the OS sandbox
+        console.log('ℹ️ [PushNotifications] Notification channel skipped (Expo Go sandbox).');
+      }
+    }
+
+    // Physical device check (emulators have limited push support)
+    if (!Device.isDevice) {
+      console.log('ℹ️ [PushNotifications] Push notifications require a physical device.');
+    }
+
+    const { status: existingStatus } = await Notifications.getPermissionsAsync();
+    let finalStatus = existingStatus;
+
+    if (existingStatus !== 'granted') {
+      const { status } = await Notifications.requestPermissionsAsync();
+      finalStatus = status;
+    }
+
+    if (finalStatus !== 'granted') {
+      console.warn('⚠️ [PushNotifications] Permission not granted by user.');
+      return null;
+    }
+
+    const projectId =
+      Constants?.expoConfig?.extra?.eas?.projectId ??
+      Constants?.easConfig?.projectId;
+
+    const tokenData = await Notifications.getExpoPushTokenAsync(
+      projectId ? { projectId } : undefined
+    );
+    token = tokenData.data;
+
+    // Register with backend
+    if (token) {
+      const platformName = Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web';
+      const deviceModel = Device.modelName || undefined;
+
+      await notificationsApi.registerPushToken(token, platformName, deviceModel);
+      console.log('✓ Registered Expo Push Token with backend:', token);
+    }
+  } catch (error: any) {
+    console.log('ℹ️ [PushNotifications] Push token skipped or unavailable in this environment:', error.message);
+  }
+
+  return token;
+}
+
+/**
+ * Sets up foreground reception listeners and background tap listeners for deep linking.
+ */
+export function setupNotificationListeners(
+  onNotificationTapped?: (actionRoute?: string, data?: any) => void
+): () => void {
+  try {
+    const foregroundSubscription = Notifications.addNotificationReceivedListener((notification) => {
+      // Notification banner displays automatically via setNotificationHandler
+    });
+
+    const responseSubscription = Notifications.addNotificationResponseReceivedListener((response) => {
+      const data = response.notification.request.content.data as Record<string, any> | undefined;
+      const actionRoute = typeof data?.actionRoute === 'string' ? data.actionRoute : undefined;
+
+      if (onNotificationTapped) {
+        onNotificationTapped(actionRoute, data);
+      }
+    });
+
+    return () => {
+      foregroundSubscription.remove();
+      responseSubscription.remove();
+    };
+  } catch (err) {
+    return () => {};
+  }
+}

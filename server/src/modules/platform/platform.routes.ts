@@ -7,6 +7,7 @@ import { organizations } from "../../db/schema/organizations";
 import { users, departments, refreshTokens } from "../../db/schema/users";
 import { officeLocations } from "../../db/schema/attendance";
 import { authenticate, authorize } from "../../middleware/auth";
+import { seedOrgDefaultRoles } from "../roles/roles.routes";
 
 export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   // All platform routes require authentication and 'superadmin' role
@@ -70,7 +71,7 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
     Body: {
       orgName: string;
       orgCode: string;
-      adminName: string;
+      adminName?: string;
       adminEmail: string;
       adminPassword?: string;
       plan?: string;
@@ -101,11 +102,13 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
       officeRadius,
     } = request.body || {};
 
-    if (!orgName || !orgCode || !adminName || !adminEmail) {
+    if (!orgName || !orgCode || !adminEmail) {
       return reply.status(400).send({
-        message: "orgName, orgCode, adminName, and adminEmail are required",
+        message: "orgName, orgCode, and adminEmail are required",
       });
     }
+
+    const finalAdminName = adminName?.trim() || "Org Admin";
 
     // Check unique email and org code
     const [existingUser] = await db
@@ -177,6 +180,10 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
         })
         .returning();
 
+      // 3b. Seed the 8 standard system roles for this new tenant
+      const orgRolesMap = await seedOrgDefaultRoles(newOrg.id, tx);
+      const orgAdminRoleId = orgRolesMap.get("org_admin") || null;
+
       // 4. Create Tenant Org Admin User with Auto-Generated Temporary Password
       const tempPassword =
         adminPassword && adminPassword !== "Password123!"
@@ -190,38 +197,20 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
           isOrgAdmin: true,
           branchId: newHqOffice.id,
           employeeCode: `${newOrg.code}-0001`,
-          name: adminName,
+          name: finalAdminName,
           email: adminEmail,
           passwordHash,
           phone: phone || null,
-          role: "admin", // Tenant Org Admin
+          role: "org_admin", // Tenant Master Org Admin
+          roleId: orgAdminRoleId,
           departmentId: newExecDept.id,
           departmentName: newExecDept.name,
-          designation: "Managing Director / Tenant Admin",
+          designation: "Organization Administrator",
           employmentType: "Permanent",
           active: true,
           mustChangePassword: true,
           tempPassword,
-          permissions: [
-            "broadcastAnnouncement",
-            "reviewClaim",
-            "payrollClaim",
-            "manageEmployeeData",
-            "manageShifts",
-            "submitLeave",
-            "viewOwnLeave",
-            "cancelOwnLeave",
-            "viewTeamLeave",
-            "approveManagerLeave",
-            "rejectManagerLeave",
-            "verifyHrLeave",
-            "returnHrLeave",
-            "sendToPayrollLeave",
-            "viewPayrollQueue",
-            "processPayrollLeave",
-            "completePayrollLeave",
-            "adminOverrideLeave",
-          ],
+          permissions: [],
         })
         .returning();
 

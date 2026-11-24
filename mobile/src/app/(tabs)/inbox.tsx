@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { View, Text, Pressable, RefreshControl, TextInput } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -18,12 +18,20 @@ import {
   X,
 } from "lucide-react-native";
 
-import { useAuthStore } from "../../stores";
+import {
+  useAuthStore,
+  useLeaveStore,
+  useAnnouncementStore,
+  useToastStore,
+} from "../../stores";
+import { notificationsApi, NotificationDto } from "../../api/notificationsApi";
 import { ThemeConfig } from "../../constants/theme";
 import { CollapsibleHeader } from "../../components/common/CollapsibleHeader";
 import { LeaveReviewSheet } from "../../components/team/LeaveReviewSheet";
+import { AnnouncementReaderSheet } from "../../components/home/AnnouncementReaderSheet";
 import { SwipeableActionCard } from "../../components/common/SwipeableActionCard";
-import type { JuniorLeave } from "../../types/home";
+import { InboxSkeleton } from "../../components/common/SkeletonLoader";
+import type { JuniorLeave, Announcement } from "../../types/home";
 
 interface NotificationItem {
   id: string;
@@ -32,8 +40,14 @@ interface NotificationItem {
   subtitle: string;
   timestamp: string;
   isRead: boolean;
-  type: "leave_review" | "leave_decision" | "payroll_ready" | "attendance_summary" | "announcement";
+  type:
+    | "leave_review"
+    | "leave_decision"
+    | "payroll_ready"
+    | "attendance_summary"
+    | "announcement";
   leavePayload?: JuniorLeave;
+  announcementPayload?: Announcement;
   actionRoute?: string;
   actionLabel?: string;
 }
@@ -42,75 +56,54 @@ export default function InboxScreen() {
   const router = useRouter();
   const { role } = useAuthStore();
   const isManager = role === "Manager";
+  const { showToast } = useToastStore();
+
+  const {
+    juniorLeaves,
+    myRequests,
+    fetchPendingApprovals,
+    fetchMyRequests,
+    decideLeave,
+    isLoading: isLeavesLoading,
+  } = useLeaveStore();
+
+  const {
+    announcements,
+    fetchAnnouncements,
+    acknowledgeAnnouncement,
+    isLoading: isAnnouncementsLoading,
+  } = useAnnouncementStore();
 
   const [searchQuery, setSearchQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
-  const [selectedReviewLeave, setSelectedReviewLeave] = useState<JuniorLeave | null>(null);
+  const [selectedReviewLeave, setSelectedReviewLeave] =
+    useState<JuniorLeave | null>(null);
   const [isReviewOpen, setIsReviewOpen] = useState(false);
+  const [selectedAnnouncement, setSelectedAnnouncement] =
+    useState<Announcement | null>(null);
+  const [readNotifIds, setReadNotifIds] = useState<Set<string>>(new Set());
+  const [backendNotifications, setBackendNotifications] = useState<NotificationDto[]>([]);
 
-  // Mock pending leave for review (accessible by managers)
-  const initialPendingLeave: JuniorLeave = {
-    id: "req-sarah-101",
-    name: "Sarah Jenkins",
-    role: "UI/UX Designer",
-    department: "Design",
-    leaveType: "Annual",
-    startDate: "Nov 24, 2026",
-    endDate: "Nov 26, 2026",
-    days: 3,
-    reason: "Attending a family reunion out of town.",
-    status: "Pending",
+  const fetchBackendNotifications = async () => {
+    try {
+      const res = await notificationsApi.getNotifications({ limit: 30 });
+      if (res && res.notifications) {
+        setBackendNotifications(res.notifications);
+      }
+    } catch {
+      // Graceful offline fallback
+    }
   };
 
-  const [notifications, setNotifications] = useState<NotificationItem[]>([
-    {
-      id: "notif-1",
-      category: "approvals",
-      title: isManager
-        ? "Leave Request: Sarah Jenkins"
-        : "Annual Leave Approved",
-      subtitle: isManager
-        ? "3 days Annual Leave (Nov 24 – Nov 26) awaiting your review."
-        : "David Thorne approved your 2-day Annual Leave (Dec 12 – Dec 13).",
-      timestamp: "15m ago",
-      isRead: false,
-      type: isManager ? "leave_review" : "leave_decision",
-      leavePayload: isManager ? initialPendingLeave : undefined,
-      actionLabel: isManager ? "Review Request" : "View Details",
-    },
-    {
-      id: "notif-2",
-      category: "payroll",
-      title: "November 2026 Payslip Generated",
-      subtitle: "Net pay breakdown of 2,850,000 MMK is ready for your review.",
-      timestamp: "2h ago",
-      isRead: false,
-      type: "payroll_ready",
-      actionRoute: "/payroll",
-      actionLabel: "View Payslip",
-    },
-    {
-      id: "notif-3",
-      category: "payroll",
-      title: "Monthly Timesheet Verified",
-      subtitle: "168.5 hours recorded with 98% on-time check-in rate for November.",
-      timestamp: "1d ago",
-      isRead: true,
-      type: "attendance_summary",
-      actionRoute: "/attendance",
-      actionLabel: "View Timesheet",
-    },
-    {
-      id: "notif-4",
-      category: "announcements",
-      title: "Q4 All-Hands Town Hall",
-      subtitle: "Company-wide roadmap presentation scheduled this Friday at 3:00 PM EST.",
-      timestamp: "2d ago",
-      isRead: true,
-      type: "announcement",
-      actionLabel: "View Directive",
-    },
-  ]);
+  useEffect(() => {
+    fetchAnnouncements();
+    fetchBackendNotifications();
+    if (isManager) {
+      fetchPendingApprovals();
+    } else {
+      fetchMyRequests();
+    }
+  }, [isManager, fetchAnnouncements, fetchPendingApprovals, fetchMyRequests]);
 
   const scrollY = useSharedValue(0);
 
@@ -122,15 +115,113 @@ export default function InboxScreen() {
 
   const onRefresh = () => {
     setRefreshing(true);
-    setTimeout(() => {
-      setRefreshing(false);
-    }, 400);
+    const promises: Promise<any>[] = [
+      fetchAnnouncements(),
+      fetchBackendNotifications(),
+    ];
+    if (isManager) {
+      promises.push(fetchPendingApprovals());
+    } else {
+      promises.push(fetchMyRequests());
+    }
+    Promise.all(promises).finally(() => setRefreshing(false));
   };
 
-  const unreadCount = notifications.filter((n) => !n.isRead).length;
+  // 1. Live Pending Approvals for Manager
+  const pendingReviews: NotificationItem[] = isManager
+    ? juniorLeaves
+        .filter((l) => l.status === "Pending")
+        .map((l) => ({
+          id: `leave-review-${l.id}`,
+          category: "approvals" as const,
+          title: `Leave Request: ${l.name}`,
+          subtitle: `${l.days} days ${l.leaveType} (${l.startDate} – ${l.endDate}) awaiting your review.`,
+          timestamp: "Action required",
+          isRead: readNotifIds.has(`leave-review-${l.id}`),
+          type: "leave_review" as const,
+          leavePayload: l,
+          actionLabel: "Review Request",
+        }))
+    : [];
+
+  // 2. Live Employee Leave Updates for Staff
+  const employeeLeaveUpdates: NotificationItem[] = !isManager
+    ? myRequests.slice(0, 3).map((r) => ({
+        id: `my-leave-${r.id}`,
+        category: "approvals" as const,
+        title: `${r.leaveType} Leave ${r.status}`,
+        subtitle:
+          r.status === "Approved"
+            ? `Your ${r.daysCount}-day ${r.leaveType} leave was approved.`
+            : r.status === "Rejected"
+              ? `Your ${r.leaveType} leave was declined. ${r.managerComment ? `Note: "${r.managerComment}"` : ""}`
+              : `Your ${r.daysCount}-day ${r.leaveType} leave is awaiting lead review.`,
+        timestamp: r.appliedOn || "Recent",
+        isRead: r.status !== "Pending" || readNotifIds.has(`my-leave-${r.id}`),
+        type: "leave_decision" as const,
+        actionRoute: "/leaves",
+        actionLabel: "View Details",
+      }))
+    : [];
+
+  // 3. Live Announcements from Backend
+  const announcementItems: NotificationItem[] = announcements.map((a) => ({
+    id: `announcement-${a.id}`,
+    category: "announcements" as const,
+    title: a.title,
+    subtitle: a.summary || (a.fullBody ? a.fullBody.slice(0, 95) + "..." : "Official company directive"),
+    timestamp: a.date || "Directive",
+    isRead: a.isRead || readNotifIds.has(`announcement-${a.id}`),
+    type: "announcement" as const,
+    announcementPayload: a,
+    actionLabel: "View Directive",
+  }));
+
+  // 4. Payroll Notification (MMK standard)
+  const payrollItems: NotificationItem[] = [
+    {
+      id: "payroll-nov-2026",
+      category: "payroll" as const,
+      title: "November 2026 Payslip Ready",
+      subtitle:
+        "Net pay breakdown of 2,850,000 MMK is ready for your review.",
+      timestamp: "This month",
+      isRead: readNotifIds.has("payroll-nov-2026"),
+      type: "payroll_ready" as const,
+      actionRoute: "/payroll",
+      actionLabel: "View Payslip",
+    },
+  ];
+
+  const liveBackendItems: NotificationItem[] = backendNotifications.map((n) => ({
+    id: n.id,
+    category:
+      n.category === "approvals" || n.category === "payroll" || n.category === "announcements"
+        ? n.category
+        : "approvals",
+    title: n.title,
+    subtitle: n.body,
+    timestamp: n.createdAt ? new Date(n.createdAt).toLocaleDateString() : "Recent",
+    isRead: n.isRead || readNotifIds.has(n.id),
+    type: (n.data?.type as any) || (n.category === "payroll" ? "payroll_ready" : "leave_decision"),
+    actionRoute: n.data?.actionRoute,
+    actionLabel: n.data?.actionRoute ? "View Details" : undefined,
+  }));
+
+  const allNotifications = [
+    ...liveBackendItems,
+    ...pendingReviews,
+    ...employeeLeaveUpdates,
+    ...announcementItems,
+    ...payrollItems,
+  ];
+
+  const unreadCount = allNotifications.filter((n) => !n.isRead).length;
 
   const handleMarkAllRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    const allIds = new Set(allNotifications.map((n) => n.id));
+    setReadNotifIds(allIds);
+    notificationsApi.markAllAsRead().catch(() => {});
   };
 
   const handleOpenReview = (leave: JuniorLeave) => {
@@ -138,41 +229,39 @@ export default function InboxScreen() {
     setIsReviewOpen(true);
   };
 
-  const handleApproveLeave = (id: string) => {
-    setNotifications((prev) =>
-      prev.map((n) =>
-        n.leavePayload?.id === id
-          ? {
-              ...n,
-              isRead: true,
-              subtitle: "Request approved and authorized.",
-              actionLabel: "Approved",
-            }
-          : n
-      )
-    );
-    setIsReviewOpen(false);
+  const handleApproveLeave = async (id: string) => {
+    const success = await decideLeave(id, "Approved");
+    if (success) {
+      showToast("Leave request approved successfully", "success");
+      setReadNotifIds((prev) => new Set([...prev, `leave-review-${id}`]));
+      setIsReviewOpen(false);
+    } else {
+      const err = useLeaveStore.getState().error;
+      showToast(err || "Failed to approve request", "warning");
+    }
   };
 
-  const handleDeclineLeave = (id: string, reason: string) => {
-    setNotifications((prev) =>
-      prev.map((n) =>
-        n.leavePayload?.id === id
-          ? {
-              ...n,
-              isRead: true,
-              subtitle: `Request declined. Reason: "${reason}"`,
-              actionLabel: "Declined",
-            }
-          : n
-      )
-    );
-    setIsReviewOpen(false);
+  const handleDeclineLeave = async (id: string, reason: string) => {
+    const success = await decideLeave(id, "Declined", reason);
+    if (success) {
+      showToast("Leave request declined", "info");
+      setReadNotifIds((prev) => new Set([...prev, `leave-review-${id}`]));
+      setIsReviewOpen(false);
+    } else {
+      const err = useLeaveStore.getState().error;
+      showToast(err || "Failed to decline request", "warning");
+    }
+  };
+
+  const handleOpenAnnouncement = (ann: Announcement) => {
+    setSelectedAnnouncement(ann);
+    acknowledgeAnnouncement(ann.id);
+    setReadNotifIds((prev) => new Set([...prev, `announcement-${ann.id}`]));
   };
 
   const trimmedQuery = searchQuery.trim().toLowerCase();
 
-  const filteredNotifications = notifications.filter((item) => {
+  const filteredNotifications = allNotifications.filter((item) => {
     if (!trimmedQuery) return true;
     const inTitle = item.title.toLowerCase().includes(trimmedQuery);
     const inSubtitle = item.subtitle.toLowerCase().includes(trimmedQuery);
@@ -226,7 +315,7 @@ export default function InboxScreen() {
         }
       />
 
-      {/* 2. SEARCH BAR (Replaced Category Filter Chips) */}
+      {/* 2. SEARCH BAR */}
       <View className="px-4 pt-1 pb-2">
         <View className="flex-row items-center bg-white border border-[#E2E8F0] rounded-2xl px-3.5 py-2.5 gap-2.5 shadow-xs">
           <Search size={16} color="#94A3B8" strokeWidth={2.2} />
@@ -258,6 +347,8 @@ export default function InboxScreen() {
         onScroll={scrollHandler}
         scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         contentContainerStyle={{
           paddingHorizontal: 16,
           paddingTop: 6,
@@ -272,14 +363,11 @@ export default function InboxScreen() {
           />
         }
       >
-        {filteredNotifications.length === 0 ? (
-          <View className="bg-white border border-[#E2E8F0] rounded-3xl p-8 items-center justify-center gap-2.5 shadow-sm shadow-slate-900/5 mt-4">
-            <CheckCircle2
-              size={32}
-              color={trimmedQuery ? "#94A3B8" : "#10B981"}
-              strokeWidth={2}
-            />
-            <Text className="text-sm font-bold text-[#0F172A] mt-1 text-center">
+        {(isLeavesLoading || isAnnouncementsLoading) && allNotifications.length <= 1 ? (
+          <InboxSkeleton />
+        ) : filteredNotifications.length === 0 ? (
+          <View className="bg-white border border-[#E2E8F0] rounded-3xl p-8 items-center justify-center gap-1.5 shadow-sm shadow-slate-900/5 mt-4">
+            <Text className="text-sm font-bold text-[#0F172A] text-center">
               {trimmedQuery
                 ? `No notifications matching "${searchQuery}"`
                 : "No notifications in inbox"}
@@ -304,10 +392,9 @@ export default function InboxScreen() {
           filteredNotifications.map((item) => {
             const isUnread = !item.isRead;
 
-            // Icon by type using configured brand / status tokens
             let IconComp = CalendarDays;
-            let iconColor: string = ThemeConfig.brand.primary; // #1F3FBF
-            let iconBg: string = "bg-brand-primary-light"; // #EFF2FC
+            let iconColor: string = ThemeConfig.brand.primary;
+            let iconBg: string = "bg-brand-primary-light";
 
             if (item.category === "payroll") {
               if (item.type === "payroll_ready") {
@@ -328,7 +415,9 @@ export default function InboxScreen() {
             const cardContent = (
               <View
                 className={`bg-surface-card border rounded-2xl p-4 shadow-sm shadow-slate-900/5 gap-3 ${
-                  isUnread ? "border-brand-primary-light" : "border-surface-border"
+                  isUnread
+                    ? "border-brand-primary-light"
+                    : "border-surface-border"
                 }`}
               >
                 {/* Top Row: Icon + Title + Timestamp + Unread Dot */}
@@ -337,7 +426,11 @@ export default function InboxScreen() {
                     <View
                       className={`w-9 h-9 rounded-2xl ${iconBg} items-center justify-center shrink-0 mt-0.5`}
                     >
-                      <IconComp size={16} color={iconColor} strokeWidth={2.2} />
+                      <IconComp
+                        size={16}
+                        color={iconColor}
+                        strokeWidth={2.2}
+                      />
                     </View>
 
                     <View className="flex-1 min-w-0">
@@ -349,7 +442,10 @@ export default function InboxScreen() {
                           {item.title}
                         </Text>
                       </View>
-                      <Text className="text-xs text-[#64748B] leading-5 mt-1">
+                      <Text
+                        numberOfLines={2}
+                        className="text-xs text-[#64748B] leading-5 mt-1"
+                      >
                         {item.subtitle}
                       </Text>
                     </View>
@@ -379,7 +475,33 @@ export default function InboxScreen() {
                       <Text className="text-xs font-bold text-white">
                         Review
                       </Text>
-                      <ArrowUpRight size={12} color="#FFFFFF" strokeWidth={2.4} />
+                      <ArrowUpRight
+                        size={12}
+                        color="#FFFFFF"
+                        strokeWidth={2.4}
+                      />
+                    </Pressable>
+                  </View>
+                ) : item.type === "announcement" && item.announcementPayload ? (
+                  <View className="pt-2.5 border-t border-[#EEF2F6] flex-row items-center justify-between">
+                    <Text className="text-[11px] font-medium text-[#94A3B8]">
+                      Official Directive
+                    </Text>
+                    <Pressable
+                      onPress={() =>
+                        handleOpenAnnouncement(item.announcementPayload!)
+                      }
+                      hitSlop={6}
+                      className="flex-row items-center gap-1 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 active:bg-purple-100"
+                    >
+                      <Text className="text-xs font-bold text-purple-700">
+                        {item.actionLabel}
+                      </Text>
+                      <ChevronRight
+                        size={13}
+                        color="#7C3AED"
+                        strokeWidth={2.2}
+                      />
                     </Pressable>
                   </View>
                 ) : item.actionRoute ? (
@@ -395,7 +517,11 @@ export default function InboxScreen() {
                       <Text className="text-xs font-bold text-slate-700">
                         {item.actionLabel}
                       </Text>
-                      <ChevronRight size={13} color="#475569" strokeWidth={2.2} />
+                      <ChevronRight
+                        size={13}
+                        color="#475569"
+                        strokeWidth={2.2}
+                      />
                     </Pressable>
                   </View>
                 ) : null}
@@ -406,7 +532,9 @@ export default function InboxScreen() {
               return (
                 <SwipeableActionCard
                   key={item.id}
-                  onSwipeRight={() => handleApproveLeave(item.leavePayload!.id)}
+                  onSwipeRight={() =>
+                    handleApproveLeave(item.leavePayload!.id)
+                  }
                   rightLabel="Approve"
                   onSwipeLeft={() =>
                     handleDeclineLeave(
@@ -421,11 +549,7 @@ export default function InboxScreen() {
               );
             }
 
-            return (
-              <View key={item.id}>
-                {cardContent}
-              </View>
-            );
+            return <View key={item.id}>{cardContent}</View>;
           })
         )}
       </Animated.ScrollView>
@@ -437,6 +561,12 @@ export default function InboxScreen() {
         onClose={() => setIsReviewOpen(false)}
         onApprove={handleApproveLeave}
         onDecline={handleDeclineLeave}
+      />
+
+      {/* 5. ANNOUNCEMENT READER MODAL */}
+      <AnnouncementReaderSheet
+        announcement={selectedAnnouncement}
+        onClose={() => setSelectedAnnouncement(null)}
       />
     </SafeAreaView>
   );

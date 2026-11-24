@@ -94,7 +94,7 @@ describe('Attendance API Integration Pipeline', () => {
         date: testDate,
         requestedClockIn: '09:00:00',
         requestedClockOut: '17:30:00',
-        reason: 'Client meeting at offsite facility with poor connectivity',
+        reason: '[#UNITTEST#] Client meeting at offsite facility with poor connectivity',
       },
     });
 
@@ -215,8 +215,8 @@ describe('Attendance API Integration Pipeline', () => {
         targetUserId: targetEmp.id,
         branchId: selectedBranch.id,
         punchType: 'check_in',
-        reason: 'Lost phone / connectivity failure',
-        note: 'Manager confirmed presence at Office 2 branch',
+        reason: '[#UNITTEST#] Lost phone / connectivity failure',
+        note: '[#UNITTEST#] Manager confirmed presence at Office 2 branch',
         timestamp: '09:00:00',
       },
     });

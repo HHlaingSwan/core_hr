@@ -11,14 +11,22 @@ import { users } from "../../db/schema/users";
 import { authenticate, authorize } from "../../middleware/auth";
 
 // Haversine formula to compute exact distance in meters between two GPS coordinates
-function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+function getDistanceInMeters(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number,
+): number {
   const R = 6371e3; // Earth radius in meters
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);
   const dLon = toRad(lon2 - lon1);
   const a =
     Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return Math.round(R * c);
 }
@@ -36,20 +44,29 @@ function formatTimeString(time: string | null | undefined): string | undefined {
   return `${hourStr}:${minute} ${ampm}`;
 }
 
-export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
+export const attendanceRoutes: FastifyPluginAsync = async (
+  app: FastifyInstance,
+) => {
   app.addHook("preHandler", authenticate);
 
   // 1. Get Organization Branches / Offices for Map & Geofence
   app.get("/branches", async (request, reply) => {
     const orgId = request.user.orgId;
     if (!orgId) {
-      return reply.status(400).send({ message: "No organization associated with user" });
+      return reply
+        .status(400)
+        .send({ message: "No organization associated with user" });
     }
 
     const branches = await db
       .select()
       .from(officeLocations)
-      .where(and(eq(officeLocations.orgId, orgId), eq(officeLocations.isActive, true)));
+      .where(
+        and(
+          eq(officeLocations.orgId, orgId),
+          eq(officeLocations.isActive, true),
+        ),
+      );
 
     return reply.send(branches);
   });
@@ -69,10 +86,16 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
     const [todayRecord] = await db
       .select()
       .from(attendanceRecords)
-      .where(and(eq(attendanceRecords.userId, userId), eq(attendanceRecords.date, today)))
+      .where(
+        and(
+          eq(attendanceRecords.userId, userId),
+          eq(attendanceRecords.date, today),
+        ),
+      )
       .limit(1);
 
-    let currentStatus: "NotCheckedIn" | "CheckedIn" | "CheckedOut" = "NotCheckedIn";
+    let currentStatus: "NotCheckedIn" | "CheckedIn" | "CheckedOut" =
+      "NotCheckedIn";
     if (todayRecord) {
       if (todayRecord.clockInTime && !todayRecord.clockOutTime) {
         currentStatus = "CheckedIn";
@@ -96,8 +119,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
         and(
           eq(attendanceRecords.userId, userId),
           gte(attendanceRecords.date, startOfMonth),
-          lte(attendanceRecords.date, endOfMonth)
-        )
+          lte(attendanceRecords.date, endOfMonth),
+        ),
       );
 
     const totalWorkHours = Number(((stats?.totalMinutes || 0) / 60).toFixed(1));
@@ -121,10 +144,11 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
               todayRecord.status === "late"
                 ? "Late"
                 : todayRecord.status === "remote"
-                ? "Remote"
-                : "Present",
+                  ? "Remote"
+                  : "Present",
             workHours: Number(((todayRecord.workMinutes || 0) / 60).toFixed(1)),
-            locationName: todayRecord.locationName || "Office Geofence Verified",
+            locationName:
+              todayRecord.locationName || "Office Geofence Verified",
             note: todayRecord.note || undefined,
           }
         : undefined,
@@ -141,7 +165,9 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
     const conditions = [eq(attendanceRecords.userId, userId)];
 
     if (month && year) {
-      const startOfMonth = new Date(year, month - 1, 1).toISOString().split("T")[0];
+      const startOfMonth = new Date(year, month - 1, 1)
+        .toISOString()
+        .split("T")[0];
       const endOfMonth = new Date(year, month, 0).toISOString().split("T")[0];
       conditions.push(gte(attendanceRecords.date, startOfMonth));
       conditions.push(lte(attendanceRecords.date, endOfMonth));
@@ -163,10 +189,10 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
         r.status === "late"
           ? "Late"
           : r.status === "remote"
-          ? "Remote"
-          : r.status === "on_leave"
-          ? "OnLeave"
-          : "Present",
+            ? "Remote"
+            : r.status === "on_leave"
+              ? "OnLeave"
+              : "Present",
       workHours: Number(((r.workMinutes || 0) / 60).toFixed(1)),
       isLateCheckIn: (r.lateMinutes || 0) > 0,
       isEarlyCheckOut: (r.undertimeMinutes || 0) > 0,
@@ -194,15 +220,22 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
     const today = new Date().toISOString().split("T")[0];
     const now = new Date();
     const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(
-      now.getMinutes()
+      now.getMinutes(),
     ).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
+
+    console.log("[body]", body);
 
     // Load all active branches for this organization
     const branches = orgId
       ? await db
           .select()
           .from(officeLocations)
-          .where(and(eq(officeLocations.orgId, orgId), eq(officeLocations.isActive, true)))
+          .where(
+            and(
+              eq(officeLocations.orgId, orgId),
+              eq(officeLocations.isActive, true),
+            ),
+          )
       : [];
 
     let matchedBranch = null;
@@ -215,7 +248,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
           body.latitude,
           body.longitude,
           parseFloat(branch.latitude),
-          parseFloat(branch.longitude)
+          parseFloat(branch.longitude),
         );
 
         if (dist < nearestDistance) {
@@ -237,7 +270,9 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
     if (!isInGeofence && branches.length > 0 && !body.isRemoteConfirmed) {
       const nearestName = nearestBranch?.name || "the office";
       const distanceDisplay =
-        nearestDistance < 1000 ? `${nearestDistance}m` : `${(nearestDistance / 1000).toFixed(1)}km`;
+        nearestDistance < 1000
+          ? `${nearestDistance}m`
+          : `${(nearestDistance / 1000).toFixed(1)}km`;
 
       return reply.send({
         requiresRemoteConfirmation: true,
@@ -249,8 +284,11 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
     }
 
     // Determine status & location
-    const isLate = now.getHours() > 9 || (now.getHours() === 9 && now.getMinutes() > 15);
-    const lateMinutes = isLate ? (now.getHours() - 9) * 60 + now.getMinutes() : 0;
+    const isLate =
+      now.getHours() > 9 || (now.getHours() === 9 && now.getMinutes() > 15);
+    const lateMinutes = isLate
+      ? (now.getHours() - 9) * 60 + now.getMinutes()
+      : 0;
 
     let punchStatus = "present";
     let locationName = matchedBranch?.name || "Office Geofence Verified";
@@ -264,7 +302,10 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
       punchStatus = "late";
     }
 
-    const note = body.remoteReason || body.notes || (isOutsideGeofence ? "Remote Check-In" : null);
+    const note =
+      body.remoteReason ||
+      body.notes ||
+      (isOutsideGeofence ? "Remote Check-In" : null);
 
     // 1. Immutable Raw Punch Audit Log
     await db.insert(attendancePunches).values({
@@ -287,7 +328,12 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
     const [existing] = await db
       .select()
       .from(attendanceRecords)
-      .where(and(eq(attendanceRecords.userId, userId), eq(attendanceRecords.date, today)))
+      .where(
+        and(
+          eq(attendanceRecords.userId, userId),
+          eq(attendanceRecords.date, today),
+        ),
+      )
       .limit(1);
 
     let record;
@@ -338,7 +384,12 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
       id: record.id,
       date: record.date,
       checkInTime: formatTimeString(record.clockInTime),
-      status: record.status === "late" ? "Late" : record.status === "remote" ? "Remote" : "Present",
+      status:
+        record.status === "late"
+          ? "Late"
+          : record.status === "remote"
+            ? "Remote"
+            : "Present",
       workHours: 0,
       locationName: record.locationName,
       isOutsideGeofence,
@@ -362,7 +413,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
     const today = new Date().toISOString().split("T")[0];
     const now = new Date();
     const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(
-      now.getMinutes()
+      now.getMinutes(),
     ).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
 
     // Load active branches
@@ -370,7 +421,12 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
       ? await db
           .select()
           .from(officeLocations)
-          .where(and(eq(officeLocations.orgId, orgId), eq(officeLocations.isActive, true)))
+          .where(
+            and(
+              eq(officeLocations.orgId, orgId),
+              eq(officeLocations.isActive, true),
+            ),
+          )
       : [];
 
     let matchedBranch = null;
@@ -383,7 +439,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
           body.latitude,
           body.longitude,
           parseFloat(branch.latitude),
-          parseFloat(branch.longitude)
+          parseFloat(branch.longitude),
         );
 
         if (dist < nearestDistance) {
@@ -405,7 +461,9 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
     if (!isInGeofence && branches.length > 0 && !body.isRemoteConfirmed) {
       const nearestName = nearestBranch?.name || "the office";
       const distanceDisplay =
-        nearestDistance < 1000 ? `${nearestDistance}m` : `${(nearestDistance / 1000).toFixed(1)}km`;
+        nearestDistance < 1000
+          ? `${nearestDistance}m`
+          : `${(nearestDistance / 1000).toFixed(1)}km`;
 
       return reply.send({
         requiresRemoteConfirmation: true,
@@ -417,7 +475,10 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
     }
 
     const isOutsideGeofence = !isInGeofence;
-    const note = body.remoteReason || body.notes || (isOutsideGeofence ? "Remote Check-Out" : null);
+    const note =
+      body.remoteReason ||
+      body.notes ||
+      (isOutsideGeofence ? "Remote Check-Out" : null);
 
     // 1. Immutable Raw Punch Audit Log
     await db.insert(attendancePunches).values({
@@ -439,7 +500,12 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
     const [existing] = await db
       .select()
       .from(attendanceRecords)
-      .where(and(eq(attendanceRecords.userId, userId), eq(attendanceRecords.date, today)))
+      .where(
+        and(
+          eq(attendanceRecords.userId, userId),
+          eq(attendanceRecords.date, today),
+        ),
+      )
       .limit(1);
 
     let workMinutes = 480; // default 8h
@@ -485,7 +551,12 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
       date: record.date,
       checkInTime: formatTimeString(record.clockInTime),
       checkOutTime: formatTimeString(record.clockOutTime),
-      status: record.status === "late" ? "Late" : record.status === "remote" ? "Remote" : "Present",
+      status:
+        record.status === "late"
+          ? "Late"
+          : record.status === "remote"
+            ? "Remote"
+            : "Present",
       workHours: Number(((record.workMinutes || 0) / 60).toFixed(1)),
       locationName: record.locationName,
       isOutsideGeofence,
@@ -519,15 +590,16 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
         and(
           eq(attendanceRegularizations.userId, userId),
           eq(attendanceRegularizations.date, body.date),
-          eq(attendanceRegularizations.status, "pending")
-        )
+          eq(attendanceRegularizations.status, "pending"),
+        ),
       )
       .limit(1);
 
     if (existingPending) {
       return reply.status(409).send({
         statusCode: 409,
-        message: "A pending regularization request already exists for this date.",
+        message:
+          "A pending regularization request already exists for this date.",
       });
     }
 
@@ -535,7 +607,12 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
     const [existingRecord] = await db
       .select()
       .from(attendanceRecords)
-      .where(and(eq(attendanceRecords.userId, userId), eq(attendanceRecords.date, body.date)))
+      .where(
+        and(
+          eq(attendanceRecords.userId, userId),
+          eq(attendanceRecords.date, body.date),
+        ),
+      )
       .limit(1);
 
     const [created] = await db
@@ -571,7 +648,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
   // 7. Get Pending Regularization Requests (Manager/HR/Admin)
   app.get(
     "/regularize/pending",
-    { preHandler: [authorize(["admin", "hr", "manager"])] },
+    { preHandler: [authorize(["admin", "hr", "manager", "c_level"])] },
     async (request, reply) => {
       const orgId = request.user.orgId;
       const callerRole = request.user.role;
@@ -600,20 +677,22 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
           and(
             orgId ? eq(attendanceRegularizations.orgId, orgId) : undefined,
             eq(attendanceRegularizations.status, "pending"),
-            callerRole === "manager" ? eq(users.managerId, callerId) : undefined
-          )
+            callerRole === "manager"
+              ? eq(users.managerId, callerId)
+              : undefined,
+          ),
         )
         .orderBy(desc(attendanceRegularizations.createdAt));
 
       const pending = await query;
       return reply.send(pending);
-    }
+    },
   );
 
   // 8. Review Regularization Request (Atomic Multi-Table Mutation)
   app.put(
     "/regularize/:id/review",
-    { preHandler: [authorize(["admin", "hr", "manager"])] },
+    { preHandler: [authorize(["admin", "hr", "manager", "c_level"])] },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const { status, comment } = request.body as {
@@ -627,7 +706,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
       if (!status || !["approved", "rejected"].includes(status)) {
         return reply.status(400).send({
           statusCode: 400,
-          message: "Invalid review decision. Status must be 'approved' or 'rejected'.",
+          message:
+            "Invalid review decision. Status must be 'approved' or 'rejected'.",
         });
       }
 
@@ -644,13 +724,16 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
           .where(
             and(
               eq(attendanceRegularizations.id, id),
-              orgId ? eq(attendanceRegularizations.orgId, orgId) : undefined
-            )
+              orgId ? eq(attendanceRegularizations.orgId, orgId) : undefined,
+            ),
           )
           .limit(1);
 
         if (!reg) {
-          throw { statusCode: 404, message: "Attendance regularization request not found." };
+          throw {
+            statusCode: 404,
+            message: "Attendance regularization request not found.",
+          };
         }
 
         if (reg.request.status !== "pending") {
@@ -661,10 +744,14 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
         }
 
         // Object-level authorization check: manager can only review their direct reports
-        if (approverRole === "manager" && reg.employeeManagerId !== approverId) {
+        if (
+          approverRole === "manager" &&
+          reg.employeeManagerId !== approverId
+        ) {
           throw {
             statusCode: 403,
-            message: "You can only approve or reject regularizations for your direct team members.",
+            message:
+              "You can only approve or reject regularizations for your direct team members.",
           };
         }
 
@@ -690,13 +777,19 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
             .where(
               and(
                 eq(attendanceRecords.userId, reqItem.userId),
-                eq(attendanceRecords.date, reqItem.date)
-              )
+                eq(attendanceRecords.date, reqItem.date),
+              ),
             )
             .limit(1);
 
-          const finalIn = reqItem.requestedClockIn || existingRecord?.clockInTime || "09:00:00";
-          const finalOut = reqItem.requestedClockOut || existingRecord?.clockOutTime || "17:00:00";
+          const finalIn =
+            reqItem.requestedClockIn ||
+            existingRecord?.clockInTime ||
+            "09:00:00";
+          const finalOut =
+            reqItem.requestedClockOut ||
+            existingRecord?.clockOutTime ||
+            "17:00:00";
 
           let workMinutes = 480;
           if (finalIn && finalOut) {
@@ -743,7 +836,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
         message: `Regularization request successfully ${status}.`,
         regularization: result,
       });
-    }
+    },
   );
 
   // 9. Manager / HR Proxy Punch (Record attendance on behalf of employee with specific office branch)
@@ -759,15 +852,22 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
     };
   }>(
     "/proxy-punch",
-    { preHandler: [authorize(["admin", "hr", "manager"])] },
+    { preHandler: [authorize(["admin", "hr", "manager", "c_level"])] },
     async (request, reply) => {
       const caller = request.user;
       const body = request.body;
 
-      if (!body || !body.targetUserId || !body.branchId || !body.punchType || !body.reason) {
+      if (
+        !body ||
+        !body.targetUserId ||
+        !body.branchId ||
+        !body.punchType ||
+        !body.reason
+      ) {
         return reply.status(400).send({
           statusCode: 400,
-          message: "targetUserId, branchId, punchType ('check_in' | 'check_out'), and reason are required.",
+          message:
+            "targetUserId, branchId, punchType ('check_in' | 'check_out'), and reason are required.",
         });
       }
 
@@ -785,8 +885,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
         .where(
           and(
             eq(users.id, body.targetUserId),
-            caller.orgId ? eq(users.orgId, caller.orgId) : undefined
-          )
+            caller.orgId ? eq(users.orgId, caller.orgId) : undefined,
+          ),
         )
         .limit(1);
 
@@ -801,7 +901,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
       if (caller.role === "manager" && targetUser.managerId !== caller.userId) {
         return reply.status(403).send({
           statusCode: 403,
-          message: "You can only submit proxy punches for your direct team members.",
+          message:
+            "You can only submit proxy punches for your direct team members.",
         });
       }
 
@@ -813,8 +914,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
           and(
             eq(officeLocations.id, body.branchId),
             caller.orgId ? eq(officeLocations.orgId, caller.orgId) : undefined,
-            eq(officeLocations.isActive, true)
-          )
+            eq(officeLocations.isActive, true),
+          ),
         )
         .limit(1);
 
@@ -827,12 +928,15 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
 
       const now = new Date();
       const targetDate = body.date || now.toISOString().split("T")[0];
-      const timeStr = body.timestamp || `${String(now.getHours()).padStart(2, "0")}:${String(
-        now.getMinutes()
-      ).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
+      const timeStr =
+        body.timestamp ||
+        `${String(now.getHours()).padStart(2, "0")}:${String(
+          now.getMinutes(),
+        ).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
 
       const [inH, inM] = timeStr.split(":").map(Number);
-      const isLate = body.punchType === "check_in" && (inH > 9 || (inH === 9 && inM > 15));
+      const isLate =
+        body.punchType === "check_in" && (inH > 9 || (inH === 9 && inM > 15));
       const lateMinutes = isLate ? (inH - 9) * 60 + inM : 0;
       const punchStatus = isLate ? "late" : "present";
 
@@ -865,8 +969,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
           .where(
             and(
               eq(attendanceRecords.userId, targetUser.id),
-              eq(attendanceRecords.date, targetDate)
-            )
+              eq(attendanceRecords.date, targetDate),
+            ),
           )
           .limit(1);
 
@@ -988,6 +1092,6 @@ export const attendanceRoutes: FastifyPluginAsync = async (app: FastifyInstance)
           isRegularized: result.record.isRegularized,
         },
       });
-    }
+    },
   );
 };

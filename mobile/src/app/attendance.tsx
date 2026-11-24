@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { View, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -8,8 +8,9 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { useAttendanceStore } from "../stores";
-import { mockAttendanceHistory } from "../api/mockData";
 import { CollapsibleHeader } from "../components/common/CollapsibleHeader";
+import { ApiErrorView } from "../components/common/ApiErrorView";
+import { AttendanceLogsSkeleton } from "../components/common/SkeletonLoader";
 
 function formatHistoryDate(dateStr: string): string {
   try {
@@ -28,8 +29,23 @@ function formatHistoryDate(dateStr: string): string {
 
 export default function AttendanceScreen() {
   const router = useRouter();
-  const { isCheckedIn, checkInTime, checkOutTime, isLate } =
-    useAttendanceStore();
+  const {
+    isCheckedIn,
+    checkInTime,
+    checkOutTime,
+    isLate,
+    summary,
+    history,
+    isLoading,
+    error,
+    fetchHistory,
+    fetchSummary,
+  } = useAttendanceStore();
+
+  useEffect(() => {
+    fetchHistory();
+    fetchSummary();
+  }, []);
 
   const scrollY = useSharedValue(0);
 
@@ -45,13 +61,34 @@ export default function AttendanceScreen() {
       ? "Active"
       : "Completed";
 
-  const todayDuration = !checkInTime ? "--" : isCheckedIn ? "4.5h" : "8.5h";
+  const todayDuration = !checkInTime
+    ? "--"
+    : summary?.todayRecord?.workHours
+      ? `${summary.todayRecord.workHours}h`
+      : isCheckedIn
+        ? "Active"
+        : "--";
 
-  // Merged unified list: Today is the first entry, followed by month history
+  const todayDateLabel = `Today, ${new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
+
+  const currentMonthName = new Date().toLocaleDateString("en-US", {
+    month: "long",
+    year: "numeric",
+  });
+
+  // Calculate live on-time percentage from SQL summary
+  const presentCount = summary?.presentDays || 0;
+  const lateCount = summary?.lateDays || 0;
+  const onTimePercentage =
+    presentCount > 0
+      ? `${Math.max(0, Math.round(((presentCount - lateCount) / presentCount) * 100))}%`
+      : "100%";
+
+  // Merged unified list: Today is the first entry, followed by database history
   const allRecords = [
     {
       id: "today",
-      dateLabel: "Today, Nov 18",
+      dateLabel: todayDateLabel,
       checkIn: checkInTime || "--:--:--",
       checkOut: checkOutTime || "--:--:--",
       duration: todayDuration,
@@ -59,7 +96,7 @@ export default function AttendanceScreen() {
       isLate: isLate,
       isToday: true,
     },
-    ...mockAttendanceHistory.map((item) => ({
+    ...history.map((item) => ({
       id: item.id,
       dateLabel: formatHistoryDate(item.date),
       checkIn: item.checkInTime || "--:--",
@@ -77,11 +114,35 @@ export default function AttendanceScreen() {
             ? "Half Day"
             : item.status === "Late" || item.isLateCheckIn
               ? "Late"
-              : "Present",
+              : item.status === "Remote"
+                ? "Remote"
+                : "Present",
       isLate: item.status === "Late" || item.isLateCheckIn,
       isToday: false,
     })),
   ];
+
+  if (error && history.length === 0 && !summary && !isLoading) {
+    return (
+      <SafeAreaView edges={["top"]} className="flex-1 bg-surface-background">
+        <CollapsibleHeader
+          title="My Attendance"
+          subtitle="Daily check-ins, check-outs & hours log"
+          scrollY={scrollY}
+          showBackButton
+          onBack={() => router.back()}
+        />
+        <ApiErrorView
+          title="Unable to Load Attendance Logs"
+          message={error}
+          onRetry={() => {
+            fetchHistory();
+            fetchSummary();
+          }}
+        />
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView edges={["top"]} className="flex-1 bg-surface-background">
@@ -106,14 +167,18 @@ export default function AttendanceScreen() {
           gap: 16,
         }}
       >
-        {/* Monthly Summary Statistics Strip */}
-        <View className="bg-white border border-slate-200/80 rounded-3xl p-5 shadow-sm shadow-slate-900/5 flex-row items-center justify-between">
+        {isLoading && history.length === 0 && !summary ? (
+          <AttendanceLogsSkeleton />
+        ) : (
+          <>
+            {/* Monthly Summary Statistics Strip */}
+            <View className="bg-white border border-slate-200/80 rounded-3xl p-5 shadow-sm shadow-slate-900/5 flex-row items-center justify-between">
           <View className="items-center flex-1">
             <Text className="text-xs text-slate-400 font-medium">
               Worked Hours
             </Text>
             <Text className="text-lg font-extrabold text-slate-900 font-mono mt-0.5">
-              168.5h
+              {summary ? `${summary.totalWorkHours}h` : "--"}
             </Text>
           </View>
           <View className="w-[1px] h-9 bg-slate-100" />
@@ -122,7 +187,7 @@ export default function AttendanceScreen() {
               On-Time Rate
             </Text>
             <Text className="text-lg font-extrabold text-emerald-600 font-mono mt-0.5">
-              98%
+              {onTimePercentage}
             </Text>
           </View>
           <View className="w-[1px] h-9 bg-slate-100" />
@@ -131,7 +196,7 @@ export default function AttendanceScreen() {
               Days Present
             </Text>
             <Text className="text-lg font-extrabold text-slate-900 font-mono mt-0.5">
-              21 days
+              {summary ? `${summary.presentDays} days` : "--"}
             </Text>
           </View>
         </View>
@@ -139,7 +204,7 @@ export default function AttendanceScreen() {
         {/* Attendance Records History Card */}
         <View className="bg-white border border-slate-200/80 rounded-3xl p-5 shadow-sm shadow-slate-900/5 gap-3">
           <Text className="text-sm font-bold text-slate-900">
-            November 2026 Records
+            {currentMonthName} Records
           </Text>
 
           {allRecords.map((item, index) => {
@@ -235,6 +300,8 @@ export default function AttendanceScreen() {
             );
           })}
         </View>
+          </>
+        )}
       </Animated.ScrollView>
     </SafeAreaView>
   );

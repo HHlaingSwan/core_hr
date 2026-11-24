@@ -7,17 +7,22 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { ThemeConfig } from "../../constants/theme";
-import { useAuthStore, useAttendanceStore, useToastStore } from "../../stores";
+import {
+  useAuthStore,
+  useAttendanceStore,
+  useAnnouncementStore,
+  useToastStore,
+} from "../../stores";
 import { DailyCommandCenter } from "../../components/home/DailyCommandCenter";
 import { AnnouncementsSection } from "../../components/home/AnnouncementsSection";
+import { PunchSuccessModal } from "../../components/home/PunchSuccessModal";
 import { CollapsibleHeader } from "../../components/common/CollapsibleHeader";
 
 export default function HomeScreen() {
-  const { user, role, switchDemoRole } = useAuthStore();
+  const { user } = useAuthStore();
   const { initializeAttendance, tickClock } = useAttendanceStore();
-  const { showToast } = useToastStore();
+  const { fetchAnnouncements } = useAnnouncementStore();
 
-  const isManagerOrLead = role === "Manager";
 
   const [refreshing, setRefreshing] = useState(false);
 
@@ -30,53 +35,31 @@ export default function HomeScreen() {
     },
   });
 
-  // Initialize saved attendance and start real-time second tick
+  // Initialize saved attendance, live announcements, and start real-time second tick
   useEffect(() => {
     initializeAttendance();
+    fetchAnnouncements();
 
     const timer = setInterval(() => {
       tickClock();
     }, 1000);
     return () => clearInterval(timer);
-  }, [initializeAttendance, tickClock]);
+  }, [initializeAttendance, tickClock, fetchAnnouncements]);
 
   const onRefresh = () => {
     setRefreshing(true);
-    initializeAttendance().finally(() => {
+    Promise.all([initializeAttendance(), fetchAnnouncements()]).finally(() => {
       setTimeout(() => setRefreshing(false), 500);
     });
-  };
-
-  const handleRoleSwitch = () => {
-    const nextRole = isManagerOrLead ? "Employee" : "Manager";
-    switchDemoRole(nextRole);
-    showToast(
-      `Switched to ${nextRole === "Manager" ? "Manager View" : "Staff View"}`,
-      "info",
-    );
   };
 
   return (
     <SafeAreaView edges={["top"]} className="flex-1 bg-surface-background">
       {/* 1. ANIMATED COLLAPSIBLE HEADER */}
       <CollapsibleHeader
-        title={user?.fullName || "Armad"}
-        subtitle={user?.designation || "Senior Frontend Engineer"}
+        title={user?.fullName || ""}
+        subtitle={user?.designation}
         scrollY={scrollY}
-        rightElement={
-          <TouchableOpacity
-            onPress={handleRoleSwitch}
-            activeOpacity={0.7}
-            className="px-3.5 py-1.5 rounded-full border border-surface-border bg-surface-card flex-row items-center gap-1.5"
-          >
-            <View
-              className={`w-2 h-2 rounded-full ${isManagerOrLead ? "bg-brand-primary" : "bg-content-muted"}`}
-            />
-            <Text className="text-xs font-bold text-content-primary">
-              {isManagerOrLead ? "Manager View" : "Staff View"}
-            </Text>
-          </TouchableOpacity>
-        }
       />
 
       {/* 2. SCROLLABLE BODY CONTENT */}
@@ -104,6 +87,9 @@ export default function HomeScreen() {
         {/* CORPORATE BULLETINS & OFFICIAL MEMOS */}
         <AnnouncementsSection />
       </Animated.ScrollView>
+
+      {/* PUNCH IN / OUT CELEBRATION MODAL */}
+      <PunchSuccessModal />
     </SafeAreaView>
   );
 }

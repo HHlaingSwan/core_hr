@@ -38,31 +38,226 @@ export const DEFAULT_PERMISSIONS = [
   // Announcements module
   { code: "announcements:view", name: "View Announcements", description: "Read published directives and acknowledgment notices", module: "announcements" },
   { code: "announcements:manage", name: "Publish Announcements", description: "Compose and broadcast organizational directives", module: "announcements" },
+
+  // Notifications module
+  { code: "notifications:send", name: "Send Push Notifications", description: "Compose and broadcast push notifications to employees and coworkers", module: "notifications" },
 ];
+
+export interface SystemRoleDefinition {
+  name: string;
+  code: string;
+  description: string;
+  permissions: string[];
+}
+
+export const DEFAULT_SYSTEM_ROLES: SystemRoleDefinition[] = [
+  {
+    name: "Organization Administrator",
+    code: "org_admin",
+    description: "Full master administrative access across all organization modules and settings",
+    permissions: DEFAULT_PERMISSIONS.map((p) => p.code),
+  },
+  {
+    name: "Board of Directors / Managing Director",
+    code: "director",
+    description: "Executive strategic governance, company-wide audit, and directives broadcasting",
+    permissions: [
+      "employees:view",
+      "employees:salary:view",
+      "attendance:view",
+      "leaves:view",
+      "payroll:view",
+      "claims:view",
+      "roles:view",
+      "announcements:view",
+      "announcements:manage",
+    ],
+  },
+  {
+    name: "Executive Suite (C-Level)",
+    code: "c_level",
+    description: "Executive operational leadership, cross-department management, and high-level approvals",
+    permissions: [
+      "employees:view",
+      "employees:salary:view",
+      "attendance:view",
+      "attendance:approve",
+      "leaves:view",
+      "leaves:apply",
+      "leaves:approve",
+      "payroll:view",
+      "claims:view",
+      "claims:submit",
+      "claims:approve",
+      "announcements:view",
+      "announcements:manage",
+    ],
+  },
+  {
+    name: "IT & Operations Administrator",
+    code: "admin",
+    description: "Technical platform management, shift scheduling, branch locations, and custom roles",
+    permissions: [
+      "employees:view",
+      "employees:manage",
+      "attendance:view",
+      "attendance:manage",
+      "attendance:approve",
+      "leaves:view",
+      "roles:view",
+      "roles:manage",
+      "announcements:view",
+      "announcements:manage",
+    ],
+  },
+  {
+    name: "Human Resources Specialist",
+    code: "hr",
+    description: "Employee lifecycle, attendance regularization, leave administration, and internal announcements",
+    permissions: [
+      "employees:view",
+      "employees:manage",
+      "employees:salary:view",
+      "attendance:view",
+      "attendance:manage",
+      "attendance:approve",
+      "leaves:view",
+      "leaves:approve",
+      "announcements:view",
+      "announcements:manage",
+    ],
+  },
+  {
+    name: "Finance & Payroll Specialist",
+    code: "finance",
+    description: "Monthly payroll generation, Myanmar SSB compliance, and expense reimbursement",
+    permissions: [
+      "employees:view",
+      "employees:salary:view",
+      "payroll:view",
+      "payroll:process",
+      "claims:view",
+      "claims:approve",
+    ],
+  },
+  {
+    name: "Team Lead / Manager",
+    code: "manager",
+    description: "Direct line supervision, team leave approvals, attendance verification, and claim review",
+    permissions: [
+      "employees:view",
+      "attendance:punch",
+      "attendance:view",
+      "attendance:approve",
+      "leaves:view",
+      "leaves:apply",
+      "leaves:approve",
+      "payroll:view",
+      "claims:view",
+      "claims:submit",
+      "claims:approve",
+      "announcements:view",
+    ],
+  },
+  {
+    name: "Standard Employee",
+    code: "employee",
+    description: "General staff member self-service: geofence punch, leave application, expense claims, payslip access",
+    permissions: [
+      "attendance:punch",
+      "attendance:view",
+      "attendance:manage",
+      "leaves:apply",
+      "leaves:view",
+      "payroll:view",
+      "claims:submit",
+      "claims:view",
+      "announcements:view",
+    ],
+  },
+];
+
+export async function seedDefaultPermissions(executor: any = db) {
+  try {
+    for (const p of DEFAULT_PERMISSIONS) {
+      await executor
+        .insert(permissions)
+        .values({
+          code: p.code,
+          name: p.name,
+          description: p.description,
+          module: p.module,
+        })
+        .onConflictDoNothing();
+    }
+  } catch {
+    // Ignore if table does not exist or already seeded
+  }
+}
+
+export async function seedOrgDefaultRoles(orgId: string, executor: any = db): Promise<Map<string, string>> {
+  await seedDefaultPermissions(executor);
+
+  const createdRolesMap = new Map<string, string>();
+
+  for (const roleDef of DEFAULT_SYSTEM_ROLES) {
+    const [existing] = await executor
+      .select()
+      .from(roles)
+      .where(and(eq(roles.orgId, orgId), eq(roles.name, roleDef.name)))
+      .limit(1);
+
+    let roleId = existing?.id;
+
+    if (!existing) {
+      const [inserted] = await executor
+        .insert(roles)
+        .values({
+          orgId,
+          name: roleDef.name,
+          description: roleDef.description,
+          isSystemDefault: true,
+        })
+        .returning();
+      roleId = inserted.id;
+    }
+
+    createdRolesMap.set(roleDef.code, roleId);
+
+    // Ensure permissions are linked in role_permissions
+    for (const permCode of roleDef.permissions) {
+      const [existingPerm] = await executor
+        .select()
+        .from(rolePermissions)
+        .where(
+          and(
+            eq(rolePermissions.roleId, roleId),
+            eq(rolePermissions.permissionCode, permCode)
+          )
+        )
+        .limit(1);
+
+      if (!existingPerm) {
+        await executor.insert(rolePermissions).values({
+          roleId,
+          permissionCode: permCode,
+        });
+      }
+    }
+  }
+
+  return createdRolesMap;
+}
 
 export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   // Ensure default system permissions exist
-  const seedDefaultPermissions = async () => {
-    try {
-      for (const p of DEFAULT_PERMISSIONS) {
-        await db
-          .insert(permissions)
-          .values({
-            code: p.code,
-            name: p.name,
-            description: p.description,
-            module: p.module,
-          })
-          .onConflictDoNothing();
-      }
-    } catch {
-      // Ignore if table doesn't exist yet or already populated
-    }
+  const ensureDefaultPermissions = async () => {
+    await seedDefaultPermissions(db);
   };
 
   // 1. GET /api/permissions (returns all permissions grouped by module)
   const getPermissionsHandler = async (_request: any, reply: any) => {
-    await seedDefaultPermissions();
+    await ensureDefaultPermissions();
 
     const allPerms = await db
       .select()

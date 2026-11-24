@@ -51,12 +51,12 @@ describe('Employees API Integration Pipeline', () => {
     expect(body.employees.length).toBeGreaterThan(0);
   });
 
-  it('Step 3: GET /api/employees with query params ?search=Thura&role=admin filters correctly', async () => {
+  it('Step 3: GET /api/employees with query params ?search=Edward&role=admin filters correctly', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/employees',
       query: {
-        search: 'Thura',
+        search: 'Edward',
         role: 'admin',
       },
       headers: {
@@ -67,16 +67,16 @@ describe('Employees API Integration Pipeline', () => {
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body.count).toBeGreaterThan(0);
-    expect(body.employees[0].name).toContain('Thura');
+    expect(body.employees[0].name).toContain('Edward');
     expect(body.employees[0].role).toBe('admin');
   });
 
   it('Step 4: POST /api/employees provisions an employee and auto-allocates leave balances', async () => {
     const uniqueSuffix = Date.now().toString().slice(-5);
     const newEmployee = {
-      name: `Automated Test User ${uniqueSuffix}`,
-      email: `test.user.${uniqueSuffix}@omnihr.com`,
-      employeeCode: `EMP-${uniqueSuffix}`,
+      name: `[#UNITTEST#] Automated Test User ${uniqueSuffix}`,
+      email: `unittest.user.${uniqueSuffix}@omnihr.test`,
+      employeeCode: `EMP-UNITTEST-${uniqueSuffix}`,
       initialPassword: 'Password123!',
       role: 'employee',
       designation: 'Integration QA Engineer',

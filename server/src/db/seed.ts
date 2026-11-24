@@ -3,6 +3,8 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import bcrypt from "bcryptjs";
 import { config } from "../config/index";
 import * as schema from "./schema/index";
+import { fetchMyanmarGazetteHolidays } from "../modules/leaves/holidaySync.service";
+import { DEFAULT_PERMISSIONS, seedOrgDefaultRoles } from "../modules/roles/roles.routes";
 
 async function seed() {
   const client = postgres(config.databaseUrl, {
@@ -13,6 +15,8 @@ async function seed() {
   console.log("Seeding Omni-HR local PostgreSQL database...");
 
   // 1. Clear existing seed data safely in order of foreign key dependencies
+  await db.delete(schema.notifications);
+  await db.delete(schema.userDevices);
   await db.delete(schema.announcementReads);
   await db.delete(schema.announcements);
   await db.delete(schema.payslipItems);
@@ -29,9 +33,25 @@ async function seed() {
   await db.delete(schema.shifts);
   await db.delete(schema.refreshTokens);
   await db.delete(schema.users);
+  await db.delete(schema.rolePermissions);
+  await db.delete(schema.roles);
   await db.delete(schema.officeLocations);
   await db.delete(schema.departments);
   await db.delete(schema.organizations);
+
+  // 1b. Seed Default System Permissions
+  for (const p of DEFAULT_PERMISSIONS) {
+    await db
+      .insert(schema.permissions)
+      .values({
+        code: p.code,
+        name: p.name,
+        description: p.description,
+        module: p.module,
+      })
+      .onConflictDoNothing();
+  }
+  console.log(`✓ Seeded ${DEFAULT_PERMISSIONS.length} system permissions`);
 
   // 2. Insert Organization (Multi-tenant Root)
   const [acmeOrg] = await db
@@ -148,21 +168,24 @@ async function seed() {
     })
     .returning();
 
-  // 5. Insert Myanmar Statutory Public Holidays (2026)
-  await db.insert(schema.publicHolidays).values([
-    { orgId: acmeOrg.id, name: "Independence Day", date: "2026-01-04", year: 2026 },
-    { orgId: acmeOrg.id, name: "Union Day", date: "2026-02-12", year: 2026 },
-    { orgId: acmeOrg.id, name: "Peasants' Day", date: "2026-03-02", year: 2026 },
-    { orgId: acmeOrg.id, name: "Full Moon of Tabaung", date: "2026-03-24", year: 2026 },
-    { orgId: acmeOrg.id, name: "Armed Forces Day", date: "2026-03-27", year: 2026 },
-    { orgId: acmeOrg.id, name: "Maha Thingyan Eve (A Kyo)", date: "2026-04-13", year: 2026 },
-    { orgId: acmeOrg.id, name: "Maha Thingyan (A Kya)", date: "2026-04-14", year: 2026 },
-    { orgId: acmeOrg.id, name: "Maha Thingyan (A Kyat)", date: "2026-04-15", year: 2026 },
-    { orgId: acmeOrg.id, name: "Maha Thingyan (A Tat)", date: "2026-04-16", year: 2026 },
-    { orgId: acmeOrg.id, name: "Myanmar New Year Day", date: "2026-04-17", year: 2026 },
-    { orgId: acmeOrg.id, name: "Thadingyut Full Moon Day", date: "2026-10-25", year: 2026 },
-    { orgId: acmeOrg.id, name: "National Day", date: "2026-12-04", year: 2026 },
-  ]);
+  // 4b. Seed the 8 standard system roles for Acme Corporation
+  const orgRolesMap = await seedOrgDefaultRoles(acmeOrg.id, db);
+  console.log(`✓ Seeded 8 default system roles for Acme Corporation`);
+
+  // 5. Seed Myanmar Statutory Public Holidays dynamically for current calendar year
+  const currentYear = new Date().getFullYear();
+  const holidays = await fetchMyanmarGazetteHolidays(currentYear);
+  const holidayRows = holidays
+    .filter((h) => /^\d{4}-\d{2}-\d{2}$/.test(h.date))
+    .map((h) => ({
+      orgId: acmeOrg.id,
+      name: h.name,
+      date: h.date,
+      year: h.year,
+      isSubstitute: false,
+    }));
+  await db.insert(schema.publicHolidays).values(holidayRows);
+  console.log(`✓ Seeded ${holidayRows.length} Myanmar statutory public holidays (Dynamic Feed for ${currentYear})`);
 
   // 6. Hash password
   const passwordHash = await bcrypt.hash("password123", 10);
@@ -187,23 +210,51 @@ async function seed() {
 
   console.log(`✓ Platform SuperAdmin provisioned: ${platformSuperadmin.email} (role: superadmin, orgId: null)`);
 
-  // 7. Insert Hierarchy of Easy-to-Remember Users: MD/Admin -> Manager -> Staff + HR & Payroll
-  // 1. Executive Admin (Managing Director)
-  const [adminUser] = await db
+  // 7. Insert Hierarchy of 8 Corporate Users with 100% English Business Names
+  // 1. Organization Administrator (Master Root Tenant Admin)
+  const [orgAdmin] = await db
     .insert(schema.users)
     .values({
       orgId: acmeOrg.id,
       isOrgAdmin: true,
       branchId: yangonHq.id,
-      employeeCode: "ADM-0001",
-      name: "U Thura",
-      email: "admin@omnihr.com",
+      employeeCode: "ORG-0001",
+      name: "Org Admin",
+      email: "orgadmin@omnihr.com",
       passwordHash,
-      phone: "+95 9 111 222 333",
-      role: "admin",
+      phone: "+95 9 111 000 001",
+      role: "org_admin",
+      roleId: orgRolesMap.get("org_admin"),
       departmentId: execDept.id,
       departmentName: "Executive Management",
-      designation: "Managing Director",
+      designation: "Organization Administrator",
+      employmentType: "Permanent",
+      startDate: "2018-01-01",
+      baseSalary: "9500000.00",
+      nrcNumber: "12/BAHTA(N)000001",
+      ssbNumber: "SSB-1001-0001",
+    })
+    .returning();
+
+  // 2. Managing Director (Board of Directors)
+  const [director] = await db
+    .insert(schema.users)
+    .values({
+      orgId: acmeOrg.id,
+      isOrgAdmin: false,
+      branchId: yangonHq.id,
+      employeeCode: "DIR-0001",
+      name: "Arthur Vance",
+      email: "director@omnihr.com",
+      passwordHash,
+      phone: "+95 9 111 222 333",
+      role: "director",
+      roleId: orgRolesMap.get("director"),
+      departmentId: execDept.id,
+      departmentName: "Executive Management",
+      designation: "Managing Director / Board Member",
+      managerId: orgAdmin.id,
+      managerName: orgAdmin.name,
       employmentType: "Permanent",
       startDate: "2018-01-01",
       baseSalary: "8500000.00",
@@ -212,7 +263,61 @@ async function seed() {
     })
     .returning();
 
-  // 2. HR Manager (Option C Emergency Override Lead)
+  // 3. Chief Executive Officer (C-Level Executive Suite)
+  const [ceo] = await db
+    .insert(schema.users)
+    .values({
+      orgId: acmeOrg.id,
+      isOrgAdmin: false,
+      branchId: yangonHq.id,
+      employeeCode: "CEO-0001",
+      name: "Alexander Hayes",
+      email: "ceo@omnihr.com",
+      passwordHash,
+      phone: "+95 9 111 222 444",
+      role: "c_level",
+      roleId: orgRolesMap.get("c_level"),
+      departmentId: execDept.id,
+      departmentName: "Executive Management",
+      designation: "Chief Executive Officer",
+      managerId: director.id,
+      managerName: director.name,
+      employmentType: "Permanent",
+      startDate: "2018-06-01",
+      baseSalary: "8000000.00",
+      nrcNumber: "12/BAHTA(N)012346",
+      ssbNumber: "SSB-1001-9989",
+    })
+    .returning();
+
+  // 4. IT & Operations Administrator
+  const [adminUser] = await db
+    .insert(schema.users)
+    .values({
+      orgId: acmeOrg.id,
+      isOrgAdmin: false,
+      branchId: yangonHq.id,
+      employeeCode: "ADM-0001",
+      name: "Edward Cole",
+      email: "admin@omnihr.com",
+      passwordHash,
+      phone: "+95 9 111 333 555",
+      role: "admin",
+      roleId: orgRolesMap.get("admin"),
+      departmentId: execDept.id,
+      departmentName: "Executive Management",
+      designation: "IT & Operations Admin",
+      managerId: ceo.id,
+      managerName: ceo.name,
+      employmentType: "Permanent",
+      startDate: "2019-01-15",
+      baseSalary: "4000000.00",
+      nrcNumber: "12/BAHTA(N)012399",
+      ssbNumber: "SSB-1001-9990",
+    })
+    .returning();
+
+  // 5. Human Resources Lead
   const [hrUser] = await db
     .insert(schema.users)
     .values({
@@ -220,16 +325,17 @@ async function seed() {
       isOrgAdmin: false,
       branchId: yangonHq.id,
       employeeCode: "HR-0001",
-      name: "Daw Nandar",
+      name: "Elena Rostova",
       email: "hr@omnihr.com",
       passwordHash,
       phone: "+95 9 555 666 777",
       role: "hr",
+      roleId: orgRolesMap.get("hr"),
       departmentId: hrDept.id,
       departmentName: hrDept.name,
       designation: "HR Compliance Lead",
-      managerId: adminUser.id,
-      managerName: adminUser.name,
+      managerId: ceo.id,
+      managerName: ceo.name,
       employmentType: "Permanent",
       startDate: "2019-03-01",
       baseSalary: "3800000.00",
@@ -238,7 +344,34 @@ async function seed() {
     })
     .returning();
 
-  // 3. Engineering Manager (reports to Admin)
+  // 6. Finance & Payroll Specialist
+  const [financeUser] = await db
+    .insert(schema.users)
+    .values({
+      orgId: acmeOrg.id,
+      isOrgAdmin: false,
+      branchId: yangonHq.id,
+      employeeCode: "FIN-0001",
+      name: "Liam Vance",
+      email: "finance@omnihr.com",
+      passwordHash,
+      phone: "+95 9 333 444 555",
+      role: "finance",
+      roleId: orgRolesMap.get("finance"),
+      departmentId: finDept.id,
+      departmentName: finDept.name,
+      designation: "Finance & Payroll Specialist",
+      managerId: ceo.id,
+      managerName: ceo.name,
+      employmentType: "Permanent",
+      startDate: "2021-05-15",
+      baseSalary: "3200000.00",
+      nrcNumber: "12/AHLANA(N)012456",
+      ssbNumber: "SSB-2021-3344",
+    })
+    .returning();
+
+  // 7. Engineering Team Lead (Manager)
   const [manager] = await db
     .insert(schema.users)
     .values({
@@ -246,18 +379,19 @@ async function seed() {
       isOrgAdmin: false,
       branchId: yangonHq.id,
       employeeCode: "MGR-0001",
-      name: "Ko Min Thu",
+      name: "David Thorne",
       email: "manager@omnihr.com",
       passwordHash,
       phone: "+95 9 789 432100",
       avatarUrl:
         "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200&auto=format&fit=crop&q=80",
       role: "manager",
+      roleId: orgRolesMap.get("manager"),
       departmentId: engDept.id,
       departmentName: engDept.name,
       designation: "Engineering Team Lead",
-      managerId: adminUser.id,
-      managerName: adminUser.name,
+      managerId: ceo.id,
+      managerName: ceo.name,
       employmentType: "Permanent",
       startDate: "2020-02-10",
       baseSalary: "4500000.00",
@@ -270,33 +404,7 @@ async function seed() {
     })
     .returning();
 
-  // 4. Payroll Specialist
-  const [payrollUser] = await db
-    .insert(schema.users)
-    .values({
-      orgId: acmeOrg.id,
-      isOrgAdmin: false,
-      branchId: yangonHq.id,
-      employeeCode: "PAY-0001",
-      name: "Ko Zaw Lin",
-      email: "payroll@omnihr.com",
-      passwordHash,
-      phone: "+95 9 333 444 555",
-      role: "payroll",
-      departmentId: finDept.id,
-      departmentName: finDept.name,
-      designation: "Payroll & Finance Specialist",
-      managerId: adminUser.id,
-      managerName: adminUser.name,
-      employmentType: "Permanent",
-      startDate: "2021-05-15",
-      baseSalary: "3200000.00",
-      nrcNumber: "12/AHLANA(N)012456",
-      ssbNumber: "SSB-2021-3344",
-    })
-    .returning();
-
-  // 5. Senior Software Engineer (reports to Manager Ko Min Thu)
+  // 8. Senior Software Engineer (Employee)
   const [employee] = await db
     .insert(schema.users)
     .values({
@@ -304,13 +412,14 @@ async function seed() {
       isOrgAdmin: false,
       branchId: yangonHq.id,
       employeeCode: "EMP-0001",
-      name: "Ma Su Su",
+      name: "Sarah Jenkins",
       email: "employee@omnihr.com",
       passwordHash,
       phone: "+95 9 234 890123",
       avatarUrl:
         "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=200&auto=format&fit=crop&q=80",
       role: "employee",
+      roleId: orgRolesMap.get("employee"),
       departmentId: engDept.id,
       departmentName: engDept.name,
       designation: "Senior Software Engineer",
@@ -328,7 +437,7 @@ async function seed() {
     })
     .returning();
 
-  console.log(`✓ 5 Corporate Users created: ${adminUser.email}, ${hrUser.email}, ${manager.email}, ${payrollUser.email}, ${employee.email}`);
+  console.log(`✓ 8 English-named Corporate Users created: ${orgAdmin.email}, ${director.email}, ${ceo.email}, ${adminUser.email}, ${hrUser.email}, ${financeUser.email}, ${manager.email}, ${employee.email}`);
 
   // 8. Insert Leave Balances for Sarah Jenkins
   await db.insert(schema.leaveBalances).values([
@@ -336,7 +445,7 @@ async function seed() {
       orgId: acmeOrg.id,
       userId: employee.id,
       leaveType: "Annual",
-      year: 2026,
+      year: currentYear,
       allocatedDays: "20.00",
       usedDays: "6.00",
       pendingDays: "1.00",
@@ -346,7 +455,7 @@ async function seed() {
       orgId: acmeOrg.id,
       userId: employee.id,
       leaveType: "Sick",
-      year: 2026,
+      year: currentYear,
       allocatedDays: "12.00",
       usedDays: "2.00",
       pendingDays: "0.00",
@@ -356,7 +465,7 @@ async function seed() {
       orgId: acmeOrg.id,
       userId: employee.id,
       leaveType: "Casual",
-      year: 2026,
+      year: currentYear,
       allocatedDays: "6.00",
       usedDays: "1.00",
       pendingDays: "0.00",
@@ -366,7 +475,7 @@ async function seed() {
       orgId: acmeOrg.id,
       userId: employee.id,
       leaveType: "Unpaid",
-      year: 2026,
+      year: currentYear,
       allocatedDays: "30.00",
       usedDays: "0.00",
       pendingDays: "0.00",
@@ -460,9 +569,9 @@ async function seed() {
     .values({
       orgId: acmeOrg.id,
       month: 10,
-      year: 2026,
-      cutoffDate: "2026-10-25",
-      payDate: "2026-10-31",
+      year: currentYear,
+      cutoffDate: `${currentYear}-10-25`,
+      payDate: `${currentYear}-10-31`,
       totalGross: "2618077.00",
       totalDeductions: "48000.00",
       totalNet: "2570077.00",
@@ -470,7 +579,7 @@ async function seed() {
       totalSsbEmployee: "6000.00",
       totalTax: "42000.00",
       status: "approved",
-      approvedBy: adminUser.id,
+      approvedBy: ceo.id,
     })
     .returning();
 
@@ -481,9 +590,9 @@ async function seed() {
       payRunId: payRun.id,
       userId: employee.id,
       month: 10,
-      year: 2026,
-      monthName: "October 2026",
-      payDate: "2026-10-31",
+      year: currentYear,
+      monthName: `October ${currentYear}`,
+      payDate: `${currentYear}-10-31`,
       baseSalary: "2200000.00",
       allowances: "200000.00",
       overtimeHours: "10.00",
@@ -579,11 +688,15 @@ async function seed() {
   Password        : password123
 
   [Test Accounts - All passwords: 'password123']
-  1. Managing Director : arthur.vance@acmecorp.com (MD / Exec)
-  2. Team Lead/Manager : david.thorne@acmecorp.com (ENG Director)
-  3. General Employee  : sarah.jenkins@acmecorp.com (Staff)
-  4. HR Manager        : hr@omnihr.com (HR Option C Override)
-  5. System Admin      : admin@omnihr.com (SuperAdmin)
+  1. Platform SuperAdmin       : superadmin@omnihr.com (Role: superadmin, Org: Global)
+  2. Organization Administrator: orgadmin@omnihr.com (Role: org_admin, isOrgAdmin: true)
+  3. Managing Director (Board) : director@omnihr.com (Role: director)
+  4. Chief Executive Officer   : ceo@omnihr.com (Role: c_level)
+  5. IT & Operations Admin     : admin@omnihr.com (Role: admin)
+  6. HR Compliance Lead        : hr@omnihr.com (Role: hr)
+  7. Finance & Payroll         : finance@omnihr.com (Role: finance)
+  8. Engineering Team Lead     : manager@omnihr.com (Role: manager)
+  9. Senior Software Engineer  : employee@omnihr.com (Role: employee)
 
   [Offices Seeded]
   - Office 1 (Yangon HQ)     : M Tower (16.8236000, 96.1309000, Radius: 300m)

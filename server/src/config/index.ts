@@ -9,6 +9,8 @@ export const config = {
   databaseUrl:
     process.env.DATABASE_URL ||
     "postgres://postgres:postgrespassword@localhost:5432/omni_hr_db",
+  redisUrl:
+    process.env.REDIS_URL || "redis://localhost:6379",
   jwtSecret:
     process.env.JWT_SECRET ||
     "super_secret_jwt_key_omni_hr_development_2026_replace_in_prod",

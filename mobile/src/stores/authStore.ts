@@ -2,8 +2,7 @@ import { create } from 'zustand';
 import * as SecureStore from 'expo-secure-store';
 import { UserDto, UserRole, LoginRequestDto } from '../types';
 import { authApi } from '../api/authApi';
-import { mockUsers } from '../api/mockData';
-import { USE_MOCK_API } from '../api/client';
+import { API_BASE_URL } from '../api/client';
 
 interface AuthState {
   user: UserDto | null;
@@ -17,7 +16,6 @@ interface AuthState {
   login: (req: LoginRequestDto) => Promise<boolean>;
   changePassword: (newPassword: string) => Promise<boolean>;
   logout: () => Promise<void>;
-  switchDemoRole: (role: 'Employee' | 'Manager') => void;
   clearError: () => void;
 }
 
@@ -33,48 +31,36 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     try {
       set({ isLoading: true });
       const token = await SecureStore.getItemAsync('access_token');
-      const savedUserStr = await SecureStore.getItemAsync('user_profile');
 
-      if (token && savedUserStr) {
-        let user = JSON.parse(savedUserStr) as UserDto;
-
-        // In mock mode, keep the user profile synced with latest mockData.ts changes
-        if (USE_MOCK_API) {
-          const roleKey = user.role === 'Manager' ? 'manager' : 'employee';
-          user = { ...mockUsers[roleKey], role: user.role };
+      if (token) {
+        // Pure Live Backend API: Validate session & fetch fresh profile
+        try {
+          const user = await authApi.getCurrentUser();
           await SecureStore.setItemAsync('user_profile', JSON.stringify(user));
+          set({
+            token,
+            user,
+            role: user.role,
+            isAuthenticated: true,
+            isLoading: false,
+          });
+          return;
+        } catch {
+          // Session expired or invalid token
+          await SecureStore.deleteItemAsync('access_token');
+          await SecureStore.deleteItemAsync('refresh_token');
+          await SecureStore.deleteItemAsync('user_profile');
         }
-
-        set({
-          token,
-          user,
-          role: user.role,
-          isAuthenticated: true,
-          isLoading: false,
-        });
-      } else if (USE_MOCK_API) {
-        // In mock mode, default to employee with latest mock user
-        const defaultUser = mockUsers.employee;
-        const mockToken = 'mock_jwt_token_for_dotnet_auth';
-        await SecureStore.setItemAsync('access_token', mockToken);
-        await SecureStore.setItemAsync('user_profile', JSON.stringify(defaultUser));
-        set({
-          user: defaultUser,
-          token: mockToken,
-          role: defaultUser.role,
-          isAuthenticated: true,
-          isLoading: false,
-        });
-      } else {
-        // Unauthenticated initial state (must log in first)
-        set({
-          user: null,
-          token: null,
-          role: 'Employee',
-          isAuthenticated: false,
-          isLoading: false,
-        });
       }
+
+      // No token or expired: unauthenticated initial state
+      set({
+        user: null,
+        token: null,
+        role: 'Employee',
+        isAuthenticated: false,
+        isLoading: false,
+      });
     } catch {
       set({ isLoading: false, isAuthenticated: false });
     }
@@ -98,9 +84,19 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
       return true;
     } catch (err: any) {
+      const targetUrl = API_BASE_URL;
+      const detailedError =
+        err?.response?.data?.message ||
+        (err?.message === 'Network Error'
+          ? `Network Error: Cannot reach ${targetUrl}`
+          : err?.message) ||
+        'Login failed. Please check your credentials.';
+
+      console.error('[authStore] Login failed:', detailedError, err);
+
       set({
         isLoading: false,
-        error: err?.response?.data?.message || err?.message || 'Login failed. Please check credentials.',
+        error: detailedError,
       });
       return false;
     }
@@ -126,7 +122,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     } catch (err: any) {
       set({
         isLoading: false,
-        error: err?.response?.data?.message || err?.message || 'Failed to change password.',
+        error:
+          err?.response?.data?.message ||
+          err?.message ||
+          'Failed to change password.',
       });
       return false;
     }
@@ -146,16 +145,6 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       token: null,
       isAuthenticated: false,
       role: 'Employee',
-    });
-  },
-
-  switchDemoRole: (role: 'Employee' | 'Manager') => {
-    const user = role === 'Manager' ? mockUsers.manager : mockUsers.employee;
-    SecureStore.setItemAsync('user_profile', JSON.stringify(user)).catch(() => {});
-    set({
-      user,
-      role: user.role,
-      isAuthenticated: true,
     });
   },
 

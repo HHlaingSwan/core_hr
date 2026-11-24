@@ -8,4 +8,5 @@ export * from "./announcements";
 export * from "./lifecycle";
 export * from "./idempotency";
 export * from "./permissions";
+export * from "./notifications";
 

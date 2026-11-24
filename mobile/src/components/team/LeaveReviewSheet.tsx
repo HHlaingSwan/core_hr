@@ -12,6 +12,7 @@ import {
   PanResponder,
   useWindowDimensions,
   Platform,
+  ScrollView,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
@@ -208,6 +209,7 @@ export function LeaveReviewSheet({
         {/* Sheet Card */}
         <Animated.View
           style={{
+            maxHeight: Math.min(screenHeight * 0.9, 720),
             transform: [{ translateY }],
             borderTopLeftRadius: 32,
             borderTopRightRadius: 32,
@@ -261,8 +263,20 @@ export function LeaveReviewSheet({
             </View>
           </View>
 
-          {/* Body Content */}
-          <View className="px-6 py-4 gap-4">
+          {/* Body Content in ScrollView for keyboard clearance */}
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            automaticallyAdjustKeyboardInsets={true}
+            contentInsetAdjustmentBehavior="automatic"
+            contentContainerStyle={{
+              paddingHorizontal: 24,
+              paddingTop: 16,
+              paddingBottom: 20,
+              gap: 16,
+            }}
+          >
             {/* Request Summary Card */}
             <View className="p-4 rounded-2xl bg-surface-muted border border-surface-border gap-1.5">
               <View className="flex-row items-center justify-between">
@@ -363,7 +377,7 @@ export function LeaveReviewSheet({
                 </View>
               )}
             </View>
-          </View>
+          </ScrollView>
         </Animated.View>
       </View>
     </Modal>

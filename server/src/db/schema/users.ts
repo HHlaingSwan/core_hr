@@ -9,7 +9,7 @@ import {
   date,
   index,
 } from "drizzle-orm/pg-core";
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 import { organizations } from "./organizations";
 import { roles } from "./permissions";
 
@@ -77,6 +77,11 @@ export const users = pgTable(
     index("idx_users_role_id").on(table.roleId),
     index("idx_users_manager").on(table.managerId),
     index("idx_users_branch").on(table.branchId),
+    index("idx_users_org_dept").on(table.orgId, table.departmentId),
+    index("idx_users_org_active").on(table.orgId, table.active),
+    index("idx_users_name_trgm").using("gin", sql`${table.name} gin_trgm_ops`),
+    index("idx_users_email_trgm").using("gin", sql`${table.email} gin_trgm_ops`),
+    index("idx_users_code_trgm").using("gin", sql`${table.employeeCode} gin_trgm_ops`),
   ]
 );
 

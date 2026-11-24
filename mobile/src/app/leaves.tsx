@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   View,
   Text,
@@ -28,9 +28,11 @@ import {
 } from "lucide-react-native";
 
 import { ThemeConfig } from "../constants/theme";
-import { useLeaveStore } from "../stores";
+import { useLeaveStore, useToastStore } from "../stores";
 import { LeaveRequestDto, LeaveType } from "../types/leave";
 import { CollapsibleHeader } from "../components/common/CollapsibleHeader";
+import { ApiErrorView } from "../components/common/ApiErrorView";
+import { LeavesOverviewSkeleton } from "../components/common/SkeletonLoader";
 import { RequestLeaveSheet } from "../components/home/leaves/RequestLeaveSheet";
 import { LeaveBalancesSheet } from "../components/home/leaves/LeaveBalancesSheet";
 import { LeaveRequestDetailSheet } from "../components/home/leaves/LeaveRequestDetailSheet";
@@ -39,7 +41,19 @@ type StatusFilter = "All" | "Pending" | "Approved" | "Rejected";
 
 export default function LeavesHubScreen() {
   const router = useRouter();
-  const { accruedBalances, myRequests, submitLeaveRequest } = useLeaveStore();
+  const { showToast } = useToastStore();
+  const {
+    accruedBalances,
+    myRequests,
+    submitLeaveRequest,
+    initializeLeaves,
+    isLoading,
+    error,
+  } = useLeaveStore();
+
+  useEffect(() => {
+    initializeLeaves();
+  }, [initializeLeaves]);
 
   const [activeFilter, setActiveFilter] = useState<StatusFilter>("All");
   const [isRequestSheetOpen, setIsRequestSheetOpen] = useState(false);
@@ -60,9 +74,21 @@ export default function LeavesHubScreen() {
 
   const onRefresh = () => {
     setRefreshing(true);
-    setTimeout(() => {
+    initializeLeaves().finally(() => {
       setRefreshing(false);
-    }, 400);
+    });
+  };
+
+  const handleLeaveSubmit = async (data: any) => {
+    const success = await submitLeaveRequest(data);
+    if (success) {
+      showToast("Leave request submitted successfully", "success");
+      setIsRequestSheetOpen(false);
+      setSelectedCategoryForRequest(null);
+    } else {
+      const err = useLeaveStore.getState().error;
+      showToast(err || "Failed to submit leave request", "warning");
+    }
   };
 
   // Balances calculation for hero overview
@@ -161,6 +187,25 @@ export default function LeavesHubScreen() {
     }
   };
 
+  if (error && myRequests.length === 0 && totalAvailable === 0 && !isLoading) {
+    return (
+      <SafeAreaView edges={["top"]} className="flex-1 bg-surface-background">
+        <CollapsibleHeader
+          title="Time Off & Leaves"
+          subtitle="Entitlements, requests & lead authorizations"
+          scrollY={scrollY}
+          showBackButton
+          onBack={() => router.back()}
+        />
+        <ApiErrorView
+          title="Unable to Load Leave Records"
+          message={error}
+          onRetry={() => initializeLeaves()}
+        />
+      </SafeAreaView>
+    );
+  }
+
   return (
     <SafeAreaView edges={["top"]} className="flex-1 bg-surface-background">
       {/* 1. ANIMATED COLLAPSIBLE HEADER WITH BACK BUTTON */}
@@ -191,8 +236,12 @@ export default function LeavesHubScreen() {
           />
         }
       >
-        {/* COMPACT HERO ALLOWANCE & ACTION CARD (NO PROGRESS BAR) */}
-        <View className="bg-white border border-[#E2E5E9] rounded-3xl p-5 shadow-sm shadow-slate-900/5 gap-4">
+        {isLoading && myRequests.length === 0 ? (
+          <LeavesOverviewSkeleton />
+        ) : (
+          <>
+            {/* COMPACT HERO ALLOWANCE & ACTION CARD (NO PROGRESS BAR) */}
+            <View className="bg-white border border-[#E2E5E9] rounded-3xl p-5 shadow-sm shadow-slate-900/5 gap-4">
           {/* Top Row: Total Days Available & Detail trigger */}
           <View className="flex-row items-start justify-between">
             <View>
@@ -316,11 +365,8 @@ export default function LeavesHubScreen() {
 
         {/* DISTINCT CONTEXTUAL CARDS STREAM (NO CONNECTED TIMELINE RAIL) */}
         {filteredRequests.length === 0 ? (
-          <View className="bg-white border border-[#E2E5E9] rounded-2xl p-8 items-center justify-center gap-3 shadow-sm shadow-slate-900/5">
-            <View className="w-12 h-12 rounded-full bg-slate-100 items-center justify-center">
-              <Inbox size={22} color="#94A3B8" />
-            </View>
-            <Text className="text-base font-bold text-[#0F172A]">
+          <View className="bg-white border border-[#E2E5E9] rounded-2xl p-8 items-center justify-center gap-1.5 shadow-sm shadow-slate-900/5">
+            <Text className="text-sm font-bold text-[#0F172A]">
               No leave requests found
             </Text>
             <Text className="text-xs text-[#64748B] text-center max-w-[260px] leading-5">
@@ -476,6 +522,8 @@ export default function LeavesHubScreen() {
             })}
           </View>
         )}
+          </>
+        )}
       </Animated.ScrollView>
 
       {/* 3. REQUEST LEAVE BOTTOM SHEET MODAL */}
@@ -486,7 +534,7 @@ export default function LeavesHubScreen() {
           setIsRequestSheetOpen(false);
           setSelectedCategoryForRequest(null);
         }}
-        onSubmit={submitLeaveRequest}
+        onSubmit={handleLeaveSubmit}
       />
 
       {/* 4. LEAVE BALANCES & POLICY BREAKDOWN SHEET */}

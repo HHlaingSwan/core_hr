@@ -1,8 +1,12 @@
 import { buildApp } from "./app";
 import { config } from "./config/index";
+import { queueService } from "./services/queue.service";
 
 async function main() {
   const app = buildApp();
+
+  // Initialize background push notification BullMQ worker
+  queueService.startWorker();
 
   try {
     const address = await app.listen({

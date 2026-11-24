@@ -7,6 +7,11 @@ import {
   OfficeLocation,
 } from "../utils/geoUtils";
 import { attendanceApi } from "../api/attendanceApi";
+import {
+  AttendanceRecordDto,
+  AttendanceSummaryDto,
+  CheckInPromptResponseDto,
+} from "../types";
 
 // Helper to determine if a check-in time is late (>= 09:15 AM)
 export function checkIsLate(timeStr: string | null): boolean {
@@ -65,6 +70,12 @@ export interface PunchModalData {
   location?: PunchLocationInfo;
 }
 
+export interface PunchSuccessData {
+  type: "check_in" | "check_out";
+  time: string;
+  locationLabel?: string;
+}
+
 interface AttendanceState {
   currentTime: string;
   isCheckedIn: boolean;
@@ -74,19 +85,26 @@ interface AttendanceState {
   isCompletedToday: boolean;
   isLoading: boolean;
   isLocating: boolean;
+  error: string | null;
   lastLocation: PunchLocationInfo | null;
   punchModal: PunchModalData | null;
+  punchSuccess: PunchSuccessData | null;
   offices: OfficeLocation[];
+  summary: AttendanceSummaryDto | null;
+  history: AttendanceRecordDto[];
 
   initializeAttendance: () => Promise<void>;
+  fetchSummary: () => Promise<void>;
+  fetchHistory: (month?: number, year?: number) => Promise<void>;
   tickClock: () => void;
   punchToggle: () => Promise<void>;
-  confirmCheckOut: () => Promise<void>;
+  confirmCheckOut: (notes?: string) => Promise<void>;
   confirmRemotePunch: (
     actionType: "check_in" | "check_out",
     reason?: string
   ) => Promise<void>;
   closePunchModal: () => void;
+  dismissPunchSuccess: () => void;
   resetAttendanceDev: () => Promise<void>;
 }
 
@@ -99,16 +117,20 @@ const DEFAULT_VERIFIED_LOCATION: PunchLocationInfo = {
 
 export const useAttendanceStore = create<AttendanceState>((set, get) => ({
   currentTime: new Date().toLocaleTimeString(),
-  isCheckedIn: true,
-  checkInTime: "09:22:15 AM",
+  isCheckedIn: false,
+  checkInTime: null,
   checkOutTime: null,
-  isLate: true,
+  isLate: false,
   isCompletedToday: false,
   isLoading: false,
   isLocating: false,
+  error: null,
   lastLocation: DEFAULT_VERIFIED_LOCATION,
   punchModal: null,
+  punchSuccess: null,
   offices: CORPORATE_OFFICES,
+  summary: null,
+  history: [],
 
   tickClock: () => {
     set({ currentTime: new Date().toLocaleTimeString() });
@@ -116,6 +138,10 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
 
   closePunchModal: () => {
     set({ punchModal: null });
+  },
+
+  dismissPunchSuccess: () => {
+    set({ punchSuccess: null });
   },
 
   resetAttendanceDev: async () => {
@@ -137,12 +163,46 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
     });
   },
 
+  fetchSummary: async () => {
+    try {
+      set({ error: null });
+      const summary = await attendanceApi.getSummary();
+      if (summary) {
+        const todayRecord = summary.todayRecord;
+        const hasCheckIn = Boolean(todayRecord?.checkInTime);
+        const hasCheckOut = Boolean(todayRecord?.checkOutTime);
+
+        set({
+          summary,
+          isCheckedIn: summary.currentStatus === "CheckedIn" || (hasCheckIn && !hasCheckOut),
+          checkInTime: todayRecord?.checkInTime || null,
+          checkOutTime: todayRecord?.checkOutTime || null,
+          isCompletedToday: summary.currentStatus === "CheckedOut" || (hasCheckIn && hasCheckOut),
+          isLate: checkIsLate(todayRecord?.checkInTime || null),
+        });
+      }
+    } catch (err: any) {
+      set({ error: err?.message || "Failed to load attendance summary" });
+    }
+  },
+
+  fetchHistory: async (month?: number, year?: number) => {
+    try {
+      set({ error: null });
+      const history = await attendanceApi.getHistory(month, year);
+      if (history) {
+        set({ history });
+      }
+    } catch (err: any) {
+      set({ error: err?.message || "Failed to load attendance records" });
+    }
+  },
+
   initializeAttendance: async () => {
     try {
       set({ isLoading: true });
-      const todayDateStr = new Date().toISOString().split("T")[0];
 
-      // 1. Fetch live office locations from backend if available
+      // 1. Fetch live corporate office branches from backend
       try {
         const branches = await attendanceApi.getBranches();
         if (branches && branches.length > 0) {
@@ -154,82 +214,14 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
           }));
           set({ offices: mappedOffices });
         }
-      } catch {
-        // Fallback to CORPORATE_OFFICES
-      }
+      } catch {}
 
-      // Check date rollover
-      const savedDate = await SecureStore.getItemAsync("hr_attendance_date");
-      if (savedDate && savedDate !== todayDateStr) {
-        await SecureStore.deleteItemAsync("hr_attendance_status");
-        await SecureStore.deleteItemAsync("hr_attendance_checkin_time");
-        await SecureStore.deleteItemAsync("hr_attendance_checkout_time");
-        await SecureStore.deleteItemAsync("hr_attendance_location");
-        await SecureStore.setItemAsync("hr_attendance_date", todayDateStr);
-        set({
-          isCheckedIn: false,
-          checkInTime: null,
-          checkOutTime: null,
-          isLate: false,
-          isCompletedToday: false,
-          lastLocation: null,
-          isLoading: false,
-        });
-        return;
-      }
+      // 2. Fetch live attendance summary and today's status
+      try {
+        await get().fetchSummary();
+      } catch {}
 
-      const savedStatus = await SecureStore.getItemAsync("hr_attendance_status");
-      const savedTime = await SecureStore.getItemAsync("hr_attendance_checkin_time");
-      const savedOut = await SecureStore.getItemAsync("hr_attendance_checkout_time");
-      const savedLoc = await SecureStore.getItemAsync("hr_attendance_location");
-
-      let parsedLoc: PunchLocationInfo | null = null;
-      if (savedLoc) {
-        try {
-          parsedLoc = JSON.parse(savedLoc);
-        } catch {}
-      }
-
-      if (savedStatus === "checked_in" && savedTime) {
-        set({
-          isCheckedIn: true,
-          checkInTime: savedTime,
-          checkOutTime: null,
-          isLate: checkIsLate(savedTime),
-          isCompletedToday: false,
-          lastLocation: parsedLoc || DEFAULT_VERIFIED_LOCATION,
-          isLoading: false,
-        });
-      } else if (savedStatus === "checked_out" && savedOut) {
-        set({
-          isCheckedIn: false,
-          checkOutTime: savedOut,
-          checkInTime: savedTime || null,
-          isLate: checkIsLate(savedTime),
-          isCompletedToday: Boolean(savedTime && savedOut),
-          lastLocation: parsedLoc || DEFAULT_VERIFIED_LOCATION,
-          isLoading: false,
-        });
-      } else {
-        // Default initial preview: Checked in at 09:22 AM
-        const defaultTime = "09:22:15 AM";
-        await SecureStore.setItemAsync("hr_attendance_status", "checked_in");
-        await SecureStore.setItemAsync("hr_attendance_checkin_time", defaultTime);
-        await SecureStore.setItemAsync("hr_attendance_date", todayDateStr);
-        await SecureStore.setItemAsync(
-          "hr_attendance_location",
-          JSON.stringify(DEFAULT_VERIFIED_LOCATION)
-        );
-        set({
-          isCheckedIn: true,
-          checkInTime: defaultTime,
-          checkOutTime: null,
-          isLate: true,
-          isCompletedToday: false,
-          lastLocation: DEFAULT_VERIFIED_LOCATION,
-          isLoading: false,
-        });
-      }
+      set({ isLoading: false });
     } catch {
       set({ isLoading: false });
     }
@@ -237,11 +229,10 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
 
   punchToggle: async () => {
     const { isCheckedIn, isCompletedToday, offices } = get();
-    if (isCompletedToday) return; // Prevent any punch once completed for today
+    if (isCompletedToday) return;
 
     set({ isLocating: true });
 
-    // Acquire native GPS coordinates and validate against all 4 offices
     let locInfo: PunchLocationInfo = DEFAULT_VERIFIED_LOCATION;
     try {
       const locResult = await acquirePunchLocation(offices);
@@ -252,20 +243,16 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
         formattedDistance: locResult.geofence?.formattedDistance ?? null,
         coords: locResult.coords,
       };
-    } catch {
-      // Graceful fallback
-    }
+    } catch {}
 
     set({ isLocating: false, lastLocation: locInfo });
 
     const now = new Date().toLocaleTimeString();
-    const todayDateStr = new Date().toISOString().split("T")[0];
     const isInsideOffice = locInfo.verificationStatus === "verified";
 
     if (isCheckedIn) {
-      // Trying to Check Out
+      // Attempting check-out
       if (!isInsideOffice) {
-        // Outside all offices: Prompt Remote Check-Out Request
         const nearestName = locInfo.locationLabel;
         const distStr = locInfo.formattedDistance ? `(${locInfo.formattedDistance} away)` : "";
         set({
@@ -280,7 +267,6 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
           },
         });
       } else {
-        // Inside office: Prompt Normal Check-Out Sheet
         const isEarly = checkIsEarlyDeparture(now);
         set({
           punchModal: {
@@ -297,83 +283,90 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
         });
       }
     } else {
-      // Trying to Check In
-      if (!isInsideOffice) {
-        // Outside all offices: Prompt Remote Check-In Request
-        const nearestName = locInfo.locationLabel;
-        const distStr = locInfo.formattedDistance ? `(${locInfo.formattedDistance} away)` : "";
-        set({
-          punchModal: {
-            type: "remote_request",
-            actionType: "check_in",
-            time: now,
-            isLate: checkIsLate(now),
-            title: "Outside Office Range 📍",
-            message: `You are not within range of any office (Nearest: ${nearestName} ${distStr}). Would you like to request a remote check-in?`,
-            location: locInfo,
-          },
+      // Attempting check-in
+      const coords = locInfo.coords || { latitude: 16.8236, longitude: 96.1309 };
+      try {
+        const res = await attendanceApi.checkIn({
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          accuracy: 10,
         });
-      } else {
-        // Inside office: Clock In directly on-screen with zero modal!
-        const nowLate = checkIsLate(now);
-        try {
-          if (locInfo.coords) {
-            await attendanceApi.checkIn({
-              latitude: locInfo.coords.latitude,
-              longitude: locInfo.coords.longitude,
-            });
-          }
-          await SecureStore.setItemAsync("hr_attendance_status", "checked_in");
-          await SecureStore.setItemAsync("hr_attendance_checkin_time", now);
-          await SecureStore.setItemAsync("hr_attendance_date", todayDateStr);
-          await SecureStore.setItemAsync("hr_attendance_location", JSON.stringify(locInfo));
-          await SecureStore.deleteItemAsync("hr_attendance_checkout_time");
-        } catch {
-          // Fallback in-memory
+
+        const prompt = res as CheckInPromptResponseDto;
+        if (prompt.requiresRemoteConfirmation) {
+          const nearestName = prompt.nearestBranchName || locInfo.locationLabel;
+          const distStr = prompt.distanceMeters ? `(${Math.round(prompt.distanceMeters)}m away)` : "";
+          set({
+            punchModal: {
+              type: "remote_request",
+              actionType: "check_in",
+              time: now,
+              isLate: checkIsLate(now),
+              title: "Outside Office Range 📍",
+              message:
+                prompt.message ||
+                `You are not within range of any office (Nearest: ${nearestName} ${distStr}). Would you like to request a remote check-in?`,
+              location: locInfo,
+            },
+          });
+          return;
         }
 
+        const record = res as AttendanceRecordDto;
         set({
           isCheckedIn: true,
-          checkInTime: now,
+          checkInTime: record.checkInTime || now,
           checkOutTime: null,
-          isLate: nowLate,
+          isLate: record.isLateCheckIn ?? checkIsLate(record.checkInTime || now),
           isCompletedToday: false,
           punchModal: null,
+          punchSuccess: {
+            type: "check_in",
+            time: record.checkInTime || now,
+            locationLabel: locInfo.locationLabel,
+          },
         });
+        await get().fetchSummary();
+      } catch {
+        await get().fetchSummary();
       }
     }
   },
 
-  confirmCheckOut: async () => {
+  confirmCheckOut: async (notes?: string) => {
     const { lastLocation } = get();
     const now = new Date().toLocaleTimeString();
-    const todayDateStr = new Date().toISOString().split("T")[0];
     try {
-      if (lastLocation?.coords) {
-        await attendanceApi.checkOut({
-          latitude: lastLocation.coords.latitude,
-          longitude: lastLocation.coords.longitude,
-        });
-      }
-      await SecureStore.setItemAsync("hr_attendance_status", "checked_out");
-      await SecureStore.setItemAsync("hr_attendance_checkout_time", now);
-      await SecureStore.setItemAsync("hr_attendance_date", todayDateStr);
-    } catch {
-      // Fallback in-memory
-    }
+      const coords = lastLocation?.coords || { latitude: 16.8236, longitude: 96.1309 };
+      const res = await attendanceApi.checkOut({
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        notes,
+      });
 
-    set({
-      isCheckedIn: false,
-      checkOutTime: now,
-      isCompletedToday: true,
-      punchModal: null,
-    });
+      const record = res as AttendanceRecordDto;
+      set({
+        isCheckedIn: false,
+        checkOutTime: record.checkOutTime || now,
+        isCompletedToday: true,
+        punchModal: null,
+        punchSuccess: {
+          type: "check_out",
+          time: record.checkOutTime || now,
+          locationLabel: lastLocation?.locationLabel,
+        },
+      });
+      await get().fetchSummary();
+    } catch {
+      await get().fetchSummary();
+      set({ punchModal: null });
+    }
   },
 
   confirmRemotePunch: async (actionType: "check_in" | "check_out", reason?: string) => {
     const { lastLocation } = get();
     const now = new Date().toLocaleTimeString();
-    const todayDateStr = new Date().toISOString().split("T")[0];
+    const coords = lastLocation?.coords || { latitude: 16.8236, longitude: 96.1309 };
 
     const remoteLocInfo: PunchLocationInfo = {
       ...(lastLocation || DEFAULT_VERIFIED_LOCATION),
@@ -384,61 +377,59 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
     };
 
     if (actionType === "check_in") {
-      const nowLate = checkIsLate(now);
       try {
-        if (lastLocation?.coords) {
-          await attendanceApi.checkIn({
-            latitude: lastLocation.coords.latitude,
-            longitude: lastLocation.coords.longitude,
-            isRemoteConfirmed: true,
-            remoteReason: reason || "Remote Check-In Request",
-          });
-        }
-        await SecureStore.setItemAsync("hr_attendance_status", "checked_in");
-        await SecureStore.setItemAsync("hr_attendance_checkin_time", now);
-        await SecureStore.setItemAsync("hr_attendance_date", todayDateStr);
-        await SecureStore.setItemAsync(
-          "hr_attendance_location",
-          JSON.stringify(remoteLocInfo)
-        );
-        await SecureStore.deleteItemAsync("hr_attendance_checkout_time");
-      } catch {}
-
-      set({
-        isCheckedIn: true,
-        checkInTime: now,
-        checkOutTime: null,
-        isLate: nowLate,
-        isCompletedToday: false,
-        lastLocation: remoteLocInfo,
-        punchModal: null,
-      });
+        const res = await attendanceApi.checkIn({
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          isRemoteConfirmed: true,
+          remoteReason: reason || "Remote Check-In Request",
+        });
+        const record = res as AttendanceRecordDto;
+        set({
+          isCheckedIn: true,
+          checkInTime: record.checkInTime || now,
+          checkOutTime: null,
+          isLate: record.isLateCheckIn ?? checkIsLate(record.checkInTime || now),
+          isCompletedToday: false,
+          lastLocation: remoteLocInfo,
+          punchModal: null,
+          punchSuccess: {
+            type: "check_in",
+            time: record.checkInTime || now,
+            locationLabel: remoteLocInfo.locationLabel,
+          },
+        });
+        await get().fetchSummary();
+      } catch {
+        await get().fetchSummary();
+        set({ punchModal: null });
+      }
     } else {
       try {
-        if (lastLocation?.coords) {
-          await attendanceApi.checkOut({
-            latitude: lastLocation.coords.latitude,
-            longitude: lastLocation.coords.longitude,
-            isRemoteConfirmed: true,
-            remoteReason: reason || "Remote Check-Out Request",
-          });
-        }
-        await SecureStore.setItemAsync("hr_attendance_status", "checked_out");
-        await SecureStore.setItemAsync("hr_attendance_checkout_time", now);
-        await SecureStore.setItemAsync("hr_attendance_date", todayDateStr);
-        await SecureStore.setItemAsync(
-          "hr_attendance_location",
-          JSON.stringify(remoteLocInfo)
-        );
-      } catch {}
-
-      set({
-        isCheckedIn: false,
-        checkOutTime: now,
-        isCompletedToday: true,
-        lastLocation: remoteLocInfo,
-        punchModal: null,
-      });
+        const res = await attendanceApi.checkOut({
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          isRemoteConfirmed: true,
+          remoteReason: reason || "Remote Check-Out Request",
+        });
+        const record = res as AttendanceRecordDto;
+        set({
+          isCheckedIn: false,
+          checkOutTime: record.checkOutTime || now,
+          isCompletedToday: true,
+          lastLocation: remoteLocInfo,
+          punchModal: null,
+          punchSuccess: {
+            type: "check_out",
+            time: record.checkOutTime || now,
+            locationLabel: remoteLocInfo.locationLabel,
+          },
+        });
+        await get().fetchSummary();
+      } catch {
+        await get().fetchSummary();
+        set({ punchModal: null });
+      }
     }
   },
 }));

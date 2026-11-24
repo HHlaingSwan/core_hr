@@ -7,9 +7,15 @@ import { leaveBalances } from "../../db/schema/leaves";
 import { authenticate, authorize } from "../../middleware/auth";
 
 export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
-  // 1. Get Employees Directory (Scoped to user's Organization)
+  // 1. Get Employees Directory (Scoped to user's Organization with Backward-Compatible Pagination)
   app.get<{
-    Querystring: { departmentId?: string; search?: string; role?: string };
+    Querystring: {
+      departmentId?: string;
+      search?: string;
+      role?: string;
+      limit?: number;
+      offset?: number;
+    };
   }>("/", { preHandler: [authenticate] }, async (request, reply) => {
     const orgId = request.user.orgId;
     if (!orgId) {
@@ -17,6 +23,8 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     }
 
     const { departmentId, search, role } = request.query;
+    const limit = Math.min(Math.max(1, Number(request.query.limit) || 50), 100);
+    const offset = Math.max(0, Number(request.query.offset) || 0);
 
     const conditions = [eq(users.orgId, orgId)];
 
@@ -41,6 +49,13 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         )!
       );
     }
+
+    // High performance total count aggregation for accurate pagination metadata
+    const [countResult] = await db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(users)
+      .where(and(...conditions));
+    const totalCount = countResult?.total || 0;
 
     const employeeList = await db
       .select({
@@ -71,7 +86,10 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         createdAt: users.createdAt,
       })
       .from(users)
-      .where(and(...conditions));
+      .where(and(...conditions))
+      .orderBy(users.employeeCode)
+      .limit(limit)
+      .offset(offset);
 
     // Salary Access Redaction:
     // If caller does NOT have salary access (not in ['admin', 'hr', 'payroll']), strictly omit/redact baseSalary, allowances, bank details.
@@ -92,10 +110,11 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     });
 
     return reply.send({
-      count: sanitizedList.length,
+      count: totalCount,
+      limit,
+      offset,
       employees: sanitizedList,
     });
-
   });
 
   // 2. Provision New Employee (HR & Admin Only - Web Only)
@@ -122,7 +141,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       bankName?: string;
       bankAccountNumber?: string;
     };
-  }>("/", { preHandler: [authenticate, authorize(["admin", "hr"])] }, async (request, reply) => {
+  }>("/", { preHandler: [authenticate, authorize(["admin", "hr", "c_level"])] }, async (request, reply) => {
     const orgId = request.user.orgId;
     if (!orgId) {
       return reply.status(400).send({ message: "Organization ID is required" });
@@ -317,7 +336,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       active?: boolean;
       version?: number;
     };
-  }>("/:id", { preHandler: [authenticate, authorize(["admin", "hr"])] }, async (request, reply) => {
+  }>("/:id", { preHandler: [authenticate, authorize(["admin", "hr", "c_level"])] }, async (request, reply) => {
     const { id } = request.params;
     const orgId = request.user.orgId;
     const body = request.body || {};

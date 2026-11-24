@@ -48,7 +48,8 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
 
     if (!orgName || !orgCode || !adminName || !adminEmail || !adminPassword) {
       return reply.status(400).send({
-        message: "orgName, orgCode, adminName, adminEmail, and adminPassword are required",
+        message:
+          "orgName, orgCode, adminName, adminEmail, and adminPassword are required",
       });
     }
 
@@ -60,7 +61,9 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       .limit(1);
 
     if (existingUser) {
-      return reply.status(409).send({ message: "An account with this email already exists" });
+      return reply
+        .status(409)
+        .send({ message: "An account with this email already exists" });
     }
 
     const [existingOrg] = await db
@@ -70,111 +73,114 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       .limit(1);
 
     if (existingOrg) {
-      return reply.status(409).send({ message: "An organization with this code already exists" });
+      return reply
+        .status(409)
+        .send({ message: "An organization with this code already exists" });
     }
 
     // Atomic organization onboarding via Drizzle Transaction
-    const { org, execDept, adminUser, accessToken, refreshToken } = await db.transaction(async (tx) => {
-      // 1. Create organization
-      const [newOrg] = await tx
-        .insert(organizations)
-        .values({
-          name: orgName,
-          code: orgCode.toUpperCase(),
-          currency: "MMK",
-          taxId: taxId || null,
-          phone: phone || null,
-          address: address || null,
-        })
-        .returning();
+    const { org, execDept, adminUser, accessToken, refreshToken } =
+      await db.transaction(async (tx) => {
+        // 1. Create organization
+        const [newOrg] = await tx
+          .insert(organizations)
+          .values({
+            name: orgName,
+            code: orgCode.toUpperCase(),
+            currency: "MMK",
+            taxId: taxId || null,
+            phone: phone || null,
+            address: address || null,
+          })
+          .returning();
 
-      // 2. Create initial default departments
-      const [newExecDept] = await tx
-        .insert(departments)
-        .values({
+        // 2. Create initial default departments
+        const [newExecDept] = await tx
+          .insert(departments)
+          .values({
+            orgId: newOrg.id,
+            name: "Executive Management",
+            code: "EXEC",
+          })
+          .returning();
+
+        await tx.insert(departments).values([
+          { orgId: newOrg.id, name: "Human Resources", code: "HR" },
+          { orgId: newOrg.id, name: "Product Engineering", code: "ENG" },
+          { orgId: newOrg.id, name: "Finance & Payroll", code: "FIN" },
+        ]);
+
+        // 3. Create primary office location (Default: Yangon HQ or passed coords)
+        const [newHqOffice] = await tx
+          .insert(officeLocations)
+          .values({
+            orgId: newOrg.id,
+            name: officeName || `${orgName} - Head Office`,
+            code: `${newOrg.code}-HQ`,
+            latitude: officeLat || "16.8409000",
+            longitude: officeLng || "96.1735000",
+            radiusMeters: officeRadius || 300,
+            address: address || "Yangon, Myanmar",
+            isActive: true,
+          })
+          .returning();
+
+        // 4. Create SuperAdmin User
+        const passwordHash = await bcrypt.hash(adminPassword, 10);
+        const [newAdminUser] = await tx
+          .insert(users)
+          .values({
+            orgId: newOrg.id,
+            isOrgAdmin: true,
+            branchId: newHqOffice.id,
+            employeeCode: `${newOrg.code}-0001`,
+            name: adminName,
+            email: adminEmail,
+            passwordHash,
+            phone: phone || null,
+            role: "admin",
+            departmentId: newExecDept.id,
+            departmentName: newExecDept.name,
+            designation: "Founder / Managing Director",
+            employmentType: "Permanent",
+            startDate: new Date().toISOString().split("T")[0],
+          })
+          .returning();
+
+        const payload = {
+          userId: newAdminUser.id,
+          email: newAdminUser.email,
+          role: newAdminUser.role,
+          name: newAdminUser.name,
           orgId: newOrg.id,
-          name: "Executive Management",
-          code: "EXEC",
-        })
-        .returning();
-
-      await tx.insert(departments).values([
-        { orgId: newOrg.id, name: "Human Resources", code: "HR" },
-        { orgId: newOrg.id, name: "Product Engineering", code: "ENG" },
-        { orgId: newOrg.id, name: "Finance & Payroll", code: "FIN" },
-      ]);
-
-      // 3. Create primary office location (Default: Yangon HQ or passed coords)
-      const [newHqOffice] = await tx
-        .insert(officeLocations)
-        .values({
-          orgId: newOrg.id,
-          name: officeName || `${orgName} - Head Office`,
-          code: `${newOrg.code}-HQ`,
-          latitude: officeLat || "16.8409000",
-          longitude: officeLng || "96.1735000",
-          radiusMeters: officeRadius || 300,
-          address: address || "Yangon, Myanmar",
-          isActive: true,
-        })
-        .returning();
-
-      // 4. Create SuperAdmin User
-      const passwordHash = await bcrypt.hash(adminPassword, 10);
-      const [newAdminUser] = await tx
-        .insert(users)
-        .values({
-          orgId: newOrg.id,
-          isOrgAdmin: true,
           branchId: newHqOffice.id,
-          employeeCode: `${newOrg.code}-0001`,
-          name: adminName,
-          email: adminEmail,
-          passwordHash,
-          phone: phone || null,
-          role: "admin",
-          departmentId: newExecDept.id,
-          departmentName: newExecDept.name,
-          designation: "Founder / Managing Director",
-          employmentType: "Permanent",
-          startDate: new Date().toISOString().split("T")[0],
-        })
-        .returning();
+          isOrgAdmin: true,
+        };
 
-      const payload = {
-        userId: newAdminUser.id,
-        email: newAdminUser.email,
-        role: newAdminUser.role,
-        name: newAdminUser.name,
-        orgId: newOrg.id,
-        branchId: newHqOffice.id,
-        isOrgAdmin: true,
-      };
+        const newAccessToken = app.jwt.sign(payload, { expiresIn: "1h" });
+        const newRefreshToken = app.jwt.sign(
+          { ...payload, jti: crypto.randomUUID() },
+          { expiresIn: "7d" },
+        );
 
-      const newAccessToken = app.jwt.sign(payload, { expiresIn: "1h" });
-      const newRefreshToken = app.jwt.sign(
-        { ...payload, jti: crypto.randomUUID() },
-        { expiresIn: "7d" }
-      );
+        const expiresAt = new Date();
+        expiresAt.setDate(expiresAt.getDate() + 7);
 
-      const expiresAt = new Date();
-      expiresAt.setDate(expiresAt.getDate() + 7);
+        // Store hashed refresh token
+        await tx.insert(refreshTokens).values({
+          userId: newAdminUser.id,
+          tokenHash: hashToken(newRefreshToken),
+          expiresAt,
+        });
 
-      // Store hashed refresh token
-      await tx.insert(refreshTokens).values({
-        userId: newAdminUser.id,
-        tokenHash: hashToken(newRefreshToken),
-        expiresAt,
+        return {
+          org: newOrg,
+          execDept: newExecDept,
+          adminUser: newAdminUser,
+          accessToken: newAccessToken,
+          refreshToken: newRefreshToken,
+        };
       });
-
-      return {
-        org: newOrg,
-        execDept: newExecDept,
-        adminUser: newAdminUser,
-        accessToken: newAccessToken,
-        refreshToken: newRefreshToken,
-      };
-    });
 
     return reply.status(201).send({
       message: "Organization registered successfully",
@@ -210,14 +216,21 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       return reply.status(400).send({ message: "Email is required" });
     }
 
-    const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(eq(users.email, email))
+      .limit(1);
 
     if (!user) {
       return reply.status(401).send({ message: "Invalid email or password" });
     }
 
     if (!user.active) {
-      return reply.status(403).send({ message: "Account is deactivated. Please contact your HR administrator." });
+      return reply.status(403).send({
+        message:
+          "Account is deactivated. Please contact your HR administrator.",
+      });
     }
 
     if (password) {
@@ -234,7 +247,8 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       return reply.status(403).send({
         statusCode: 403,
         error: "Forbidden",
-        message: "Web dashboard access is restricted to Managers, HR Specialists, and Administrators. Standard staff must use the Omni HR Mobile App.",
+        message:
+          "Web dashboard access is restricted to Managers, HR Specialists, and Administrators. Standard staff must use the Omni HR Mobile App.",
       });
     }
 
@@ -242,14 +256,14 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       user.role === "superadmin"
         ? "SuperAdmin"
         : user.role === "manager"
-        ? "Manager"
-        : user.role === "admin"
-        ? "Admin"
-        : user.role === "hr"
-        ? "HR"
-        : user.role === "payroll"
-        ? "Payroll"
-        : "Employee";
+          ? "Manager"
+          : user.role === "admin"
+            ? "Admin"
+            : user.role === "hr"
+              ? "HR"
+              : user.role === "payroll"
+                ? "Payroll"
+                : "Employee";
 
     const payload = {
       userId: user.id,
@@ -264,7 +278,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
     const accessToken = app.jwt.sign(payload, { expiresIn: "1h" });
     const refreshToken = app.jwt.sign(
       { ...payload, jti: crypto.randomUUID() },
-      { expiresIn: "7d" }
+      { expiresIn: "7d" },
     );
 
     // Store hashed refresh token in DB
@@ -308,7 +322,11 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   // 3. Get current user profile
   app.get("/me", { preHandler: [authenticate] }, async (request, reply) => {
     const userId = request.user.userId;
-    const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
 
     if (!user) {
       return reply.status(404).send({ message: "User not found" });
@@ -318,14 +336,14 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       user.role === "superadmin"
         ? "SuperAdmin"
         : user.role === "manager"
-        ? "Manager"
-        : user.role === "admin"
-        ? "Admin"
-        : user.role === "hr"
-        ? "HR"
-        : user.role === "payroll"
-        ? "Payroll"
-        : "Employee";
+          ? "Manager"
+          : user.role === "admin"
+            ? "Admin"
+            : user.role === "hr"
+              ? "HR"
+              : user.role === "payroll"
+                ? "Payroll"
+                : "Employee";
 
     return reply.send({
       id: user.id,
@@ -352,32 +370,38 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   // 4. Change password
   app.post<{
     Body: { newPassword: string };
-  }>("/change-password", { preHandler: [authenticate] }, async (request, reply) => {
-    const userId = request.user.userId;
-    const { newPassword } = request.body || {};
+  }>(
+    "/change-password",
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const userId = request.user.userId;
+      const { newPassword } = request.body || {};
 
-    if (!newPassword || newPassword.length < 8) {
-      return reply.status(400).send({ message: "Password must be at least 8 characters" });
-    }
+      if (!newPassword || newPassword.length < 8) {
+        return reply
+          .status(400)
+          .send({ message: "Password must be at least 8 characters" });
+      }
 
-    const passwordHash = await bcrypt.hash(newPassword, 10);
-    const [updated] = await db
-      .update(users)
-      .set({
-        passwordHash,
-        mustChangePassword: false,
-        tempPassword: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(users.id, userId))
-      .returning();
+      const passwordHash = await bcrypt.hash(newPassword, 10);
+      const [updated] = await db
+        .update(users)
+        .set({
+          passwordHash,
+          mustChangePassword: false,
+          tempPassword: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, userId))
+        .returning();
 
-    if (!updated) {
-      return reply.status(404).send({ message: "User not found" });
-    }
+      if (!updated) {
+        return reply.status(404).send({ message: "User not found" });
+      }
 
-    return reply.send({ message: "Password updated successfully" });
-  });
+      return reply.send({ message: "Password updated successfully" });
+    },
+  );
 
   // 5. Refresh token (supports both /refresh-token and /refresh)
   const handleRefreshToken = async (request: any, reply: any) => {
@@ -405,7 +429,9 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         .limit(1);
 
       if (!storedToken || storedToken.isRevoked) {
-        return reply.status(401).send({ message: "Invalid or revoked refresh token" });
+        return reply
+          .status(401)
+          .send({ message: "Invalid or revoked refresh token" });
       }
 
       const payload = {
@@ -421,7 +447,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       const newAccessToken = app.jwt.sign(payload, { expiresIn: "1h" });
       const newRefreshToken = app.jwt.sign(
         { ...payload, jti: crypto.randomUUID() },
-        { expiresIn: "7d" }
+        { expiresIn: "7d" },
       );
 
       // Rotate hashed token in DB

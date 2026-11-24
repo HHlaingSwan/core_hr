@@ -4,11 +4,15 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  KeyboardAvoidingView,
   Platform,
-  ScrollView,
   ActivityIndicator,
+  Keyboard,
+  TouchableWithoutFeedback,
 } from "react-native";
+import Animated, {
+  useAnimatedKeyboard,
+  useAnimatedStyle,
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import { useRouter } from "expo-router";
@@ -38,6 +42,12 @@ export default function ChangePasswordScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const keyboard = useAnimatedKeyboard();
+
+  const animatedDrawerStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: -keyboard.height.value }],
+  }));
 
   const hasMinLength = password.length >= 8;
   const hasMixedChars = /[0-9!@#$%^&*(),.?":{}|<>]/.test(password);
@@ -85,59 +95,57 @@ export default function ChangePasswordScreen() {
     <View className="flex-1 bg-[#EFF4FC]">
       <StatusBar style="dark" />
 
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        className="flex-1"
-      >
-        <ScrollView
-          showsVerticalScrollIndicator={false}
-          bounces={false}
-          contentContainerStyle={{ flexGrow: 1 }}
-          keyboardShouldPersistTaps="handled"
+      {/* 1. TOP MOTION STAGE (Always visible, Lottie always plays) */}
+      <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
+        <View
+          style={{
+            flex: 1,
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingTop: Math.max(insets.top, 20),
+            paddingBottom: 16,
+          }}
+          className="px-4 bg-[#EFF4FC] relative"
         >
-          {/* 1. TOP MOTION STAGE (Panoramic 556x240 - Identical to Login) */}
-          <View
-            style={{
-              paddingTop: Math.max(insets.top, 20),
-              minHeight: 240,
-            }}
-            className="flex-1 items-center justify-between px-4 pb-4 bg-[#EFF4FC] relative"
-          >
-            {/* Subtle Brand Tag */}
-            <View className="flex-row items-center gap-1.5 py-1.5 px-3.5 rounded-full bg-white/80 border border-slate-200/70 shadow-sm shadow-slate-900/5 mt-1 mb-4">
-              <View className="w-1.5 h-1.5 rounded-full bg-brand-primary" />
-              <Text className="text-[10px] font-extrabold text-content-primary uppercase tracking-widest font-mono">
-                Omni HR
-              </Text>
-            </View>
-
-            {/* Native Panoramic Lottie Stage */}
-            <View className="w-full items-center justify-center px-2 mb-2 flex-1">
-              <LoadingAnimation width="100%" />
-            </View>
+          {/* Subtle Brand Tag (Top Pinned Floating Pill with Generous Clearance) */}
+          <View className="flex-row items-center gap-1.5 py-1.5 px-3.5 rounded-full bg-white/80 border border-slate-200/70 shadow-sm shadow-slate-900/5 mt-1 mb-4">
+            <View className="w-1.5 h-1.5 rounded-full bg-brand-primary" />
+            <Text className="text-[10px] font-extrabold text-content-primary uppercase tracking-widest font-mono">
+              Omni HR
+            </Text>
           </View>
 
-          {/* 2. BOTTOM DRAWER SECTION (Elevated Pure White Card with Integrated Header) */}
-          <View
-            style={{
-              borderTopLeftRadius: 36,
-              borderTopRightRadius: 36,
-              ...Platform.select({
-                ios: { borderCurve: "continuous" },
-                default: {},
-              }),
-            }}
-            className="bg-white px-6 pt-3.5 shadow-2xl shadow-slate-900/10 border-t border-slate-200/80 gap-3.5"
-          >
-            {/* Native Drawer Drag Handle Pill */}
-            <View className="w-10 h-1.5 rounded-full bg-slate-200 self-center mb-0.5" />
+          {/* Native Panoramic Lottie Stage: Always visible, never hidden */}
+          <View className="w-full items-center justify-center px-2 mb-2 flex-1">
+            <LoadingAnimation width="100%" />
+          </View>
+        </View>
+      </TouchableWithoutFeedback>
 
-            {/* Integrated Typography Inside Drawer */}
-            <View className="gap-0.5">
-              <Text className="text-xl font-black text-content-primary tracking-tight">
+      {/* 2. BOTTOM DRAWER SECTION (Elevated Pure White Card smoothly lifting by exact keyboard height) */}
+      <Animated.View
+        style={[
+          {
+            borderTopLeftRadius: 36,
+            borderTopRightRadius: 36,
+            ...Platform.select({
+              ios: { borderCurve: "continuous" },
+              default: {},
+            }),
+          },
+          animatedDrawerStyle,
+        ]}
+        className="bg-white px-6 pt-5 shadow-2xl shadow-slate-900/10 border-t border-slate-200/80 gap-4"
+      >
+            {/* Native Drawer Drag Handle Pill */}
+            <View className="w-10 h-1.5 rounded-full bg-slate-200 self-center mb-2" />
+
+            {/* Integrated Typography Inside Drawer with Generous Breathing Room */}
+            <View className="mb-2.5">
+              <Text className="text-2xl font-black text-content-primary tracking-tight">
                 Set New Password
               </Text>
-              <Text className="text-xs font-medium text-content-secondary">
+              <Text className="text-xs font-medium text-content-secondary mt-1">
                 {user ? `Account: ${user.fullName} (${user.email})` : "First-time security setup for your enterprise account"}
               </Text>
             </View>
@@ -293,19 +301,17 @@ export default function ChangePasswordScreen() {
               </Text>
             </TouchableOpacity>
 
-            {/* Bottom Security Note (Identical to Login) */}
-            <View
-              style={{ paddingBottom: Math.max(insets.bottom, 16) }}
-              className="items-center pt-1 pb-1 flex-row justify-center gap-1.5"
-            >
-              <ShieldCheck size={13} color={ThemeConfig.brand.primary} />
-              <Text className="text-[11px] font-medium text-content-muted">
-                End-to-End Encrypted Enterprise Session
-              </Text>
-            </View>
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+        {/* Bottom Security Note (Identical to Login) */}
+        <View
+          style={{ paddingBottom: Math.max(insets.bottom, 16) }}
+          className="items-center pt-1 pb-1 flex-row justify-center gap-1.5"
+        >
+          <ShieldCheck size={13} color={ThemeConfig.brand.primary} />
+          <Text className="text-[11px] font-medium text-content-muted">
+            End-to-End Encrypted Enterprise Session
+          </Text>
+        </View>
+      </Animated.View>
     </View>
   );
 }

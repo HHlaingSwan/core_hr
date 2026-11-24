@@ -164,7 +164,7 @@ describe("Dynamic Roles & Permissions Integration Pipeline", () => {
 
   it("Step 5: POST /api/roles creates a custom role with permissions atomically", async () => {
     const rolePayload = {
-      name: "Finance & Claims Reviewer",
+      name: "[#UNITTEST#] Finance & Claims Reviewer",
       description: "Dedicated custom role for expense claims review and payroll view",
       permissions: ["claims:view", "claims:approve", "payroll:view"],
     };
