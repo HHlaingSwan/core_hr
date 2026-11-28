@@ -3,7 +3,6 @@ import { View, Text, TouchableOpacity } from "react-native";
 import LottieView from "lottie-react-native";
 import * as Haptics from "expo-haptics";
 import { RefreshCw, AlertTriangle } from "lucide-react-native";
-import { ThemeConfig } from "../../constants/theme";
 
 const ERROR_404_SOURCE = require("../../../assets/animations/error-404.lottie");
 

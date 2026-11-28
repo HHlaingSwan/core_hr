@@ -7,7 +7,7 @@ import { Logger } from "drizzle-orm";
 export const SLOW_QUERY_THRESHOLD_MS = 100;
 
 export class AppQueryLogger implements Logger {
-  private thresholdMs: number;
+  public readonly thresholdMs: number;
 
   constructor(thresholdMs = SLOW_QUERY_THRESHOLD_MS) {
     this.thresholdMs = thresholdMs;

@@ -132,6 +132,7 @@ export const useLeaveStore = create<LeaveState>((set, get) => ({
           startDate: p.startDate,
           endDate: p.endDate,
           days: p.daysCount,
+          remainingBalance: (p as any).remainingBalance ?? null,
           reason: p.reason,
           status:
             p.status === "Approved"

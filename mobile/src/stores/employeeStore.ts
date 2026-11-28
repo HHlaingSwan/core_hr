@@ -16,17 +16,18 @@ interface EmployeeState {
 function mapEmployeeToPresence(emp: EmployeeDto): TeamMemberPresence {
   return {
     id: emp.id,
+    employeeCode: emp.employeeCode,
     name: emp.name,
-    role: emp.designation || (emp.role === "manager" ? "Engineering Lead" : "Senior Software Engineer"),
-    department: emp.departmentName || "Product Engineering",
+    role: emp.designation || (emp.role === "manager" ? "Line Manager" : "Staff"),
+    department: emp.departmentName || "General",
+    branchId: emp.branchId,
+    branchName: emp.branchName,
     avatarUrl: emp.avatarUrl,
     status: "arrived",
     arrivalTime: "08:55 AM",
     shiftSchedule: "09:00 AM - 06:00 PM",
     phone: emp.phone,
     email: emp.email,
-    address: "Silicon Tower, Bahan, Yangon",
-    gender: "Other",
   };
 }
 

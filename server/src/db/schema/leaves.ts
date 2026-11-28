@@ -13,12 +13,14 @@ import {
 import { relations } from "drizzle-orm";
 import { users } from "./users";
 import { organizations } from "./organizations";
+import { officeLocations } from "./attendance";
 
 export const publicHolidays = pgTable(
   "public_holidays",
   {
     id: uuid("id").defaultRandom().primaryKey(),
     orgId: uuid("org_id").references(() => organizations.id, { onDelete: "cascade" }),
+    branchId: uuid("branch_id").references(() => officeLocations.id, { onDelete: "cascade" }),
     name: text("name").notNull(), // e.g. "Thingyan Water Festival", "Thadingyut Full Moon"
     date: date("date").notNull(),
     year: integer("year").notNull(),
@@ -27,6 +29,25 @@ export const publicHolidays = pgTable(
   },
   (table) => [
     index("idx_holidays_org_date").on(table.orgId, table.date),
+  ]
+);
+
+export const leavePolicies = pgTable(
+  "leave_policies",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    leaveType: text("leave_type").notNull(), // 'Casual' | 'Annual' | 'Sick' | 'Unpaid'
+    annualEntitlement: numeric("annual_entitlement", { precision: 5, scale: 2 }).notNull(),
+    allowHalfDay: boolean("allow_half_day").default(true).notNull(),
+    medicalCertThresholdDays: integer("medical_cert_threshold_days").default(2).notNull(),
+    isActive: boolean("is_active").default(true).notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("idx_leave_policy_org_type").on(table.orgId, table.leaveType),
   ]
 );
 

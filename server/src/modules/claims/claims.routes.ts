@@ -3,7 +3,7 @@ import { eq, and, desc } from "drizzle-orm";
 import { db } from "../../db/index";
 import { expenseClaims } from "../../db/schema/claims";
 import { users } from "../../db/schema/users";
-import { authenticate, authorize } from "../../middleware/auth";
+import { authenticate, authorizeRoleOrPermission, hasRoleOrPermission } from "../../middleware/auth";
 
 export const claimsRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   app.addHook("preHandler", authenticate);
@@ -12,7 +12,7 @@ export const claimsRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
   app.get<{
     Querystring: { status?: string; limit?: number; offset?: number };
   }>("/", async (request, reply) => {
-    const { userId, orgId, role } = request.user;
+    const { userId, orgId } = request.user;
     const { status } = request.query;
     const limit = Math.min(Math.max(1, Number(request.query?.limit) || 50), 100);
     const offset = Math.max(0, Number(request.query?.offset) || 0);
@@ -24,7 +24,12 @@ export const claimsRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
     const conditions = [eq(expenseClaims.orgId, orgId)];
 
     // IDOR protection: Standard staff see only their own claims
-    const isApprover = ["admin", "hr", "manager", "payroll"].includes(role);
+    const isApprover = await hasRoleOrPermission(
+      userId,
+      ["admin", "hr", "manager", "payroll", "finance", "c_level"],
+      ["claims:approve"],
+      { isJwtOrgAdmin: Boolean(request.user.isOrgAdmin) }
+    );
     if (!isApprover) {
       conditions.push(eq(expenseClaims.userId, userId));
     }
@@ -128,7 +133,7 @@ export const claimsRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
       status: "Approved" | "Rejected" | "Reimbursed";
       notes?: string;
     };
-  }>("/:id/review", { preHandler: [authorize(["admin", "hr", "manager", "payroll", "finance", "c_level"])] }, async (request, reply) => {
+  }>("/:id/review", { preHandler: [authorizeRoleOrPermission(["admin", "hr", "manager", "payroll", "finance", "c_level"], ["claims:approve"])] }, async (request, reply) => {
     const { id } = request.params;
     const { orgId } = request.user;
     const { status, notes } = request.body || {};

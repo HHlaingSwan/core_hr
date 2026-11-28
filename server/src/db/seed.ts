@@ -4,7 +4,11 @@ import bcrypt from "bcryptjs";
 import { config } from "../config/index";
 import * as schema from "./schema/index";
 import { fetchMyanmarGazetteHolidays } from "../modules/leaves/holidaySync.service";
-import { DEFAULT_PERMISSIONS, seedOrgDefaultRoles } from "../modules/roles/roles.routes";
+import {
+  DEFAULT_PERMISSIONS,
+  DEFAULT_MODULE_ACCESS_RULES,
+  seedOrgDefaultRoles,
+} from "../modules/roles/roles.routes";
 
 async function seed() {
   const client = postgres(config.databaseUrl, {
@@ -33,6 +37,7 @@ async function seed() {
   await db.delete(schema.shifts);
   await db.delete(schema.refreshTokens);
   await db.delete(schema.users);
+  await db.delete(schema.moduleAccessRules);
   await db.delete(schema.rolePermissions);
   await db.delete(schema.roles);
   await db.delete(schema.officeLocations);
@@ -52,6 +57,21 @@ async function seed() {
       .onConflictDoNothing();
   }
   console.log(`✓ Seeded ${DEFAULT_PERMISSIONS.length} system permissions`);
+
+  // 1c. Seed Default System Module Access Matrix Rules (orgId: null)
+  for (const rule of DEFAULT_MODULE_ACCESS_RULES) {
+    await db.insert(schema.moduleAccessRules).values({
+      orgId: null,
+      moduleKey: rule.moduleKey,
+      mode: rule.mode,
+      requiredPermissions: rule.requiredPermissions,
+      matchMode: rule.matchMode,
+      fallbackRoles: rule.fallbackRoles,
+    });
+  }
+  console.log(
+    `✓ Seeded ${DEFAULT_MODULE_ACCESS_RULES.length} default module access rules`,
+  );
 
   // 2. Insert Organization (Multi-tenant Root)
   const [acmeOrg] = await db
@@ -78,7 +98,7 @@ async function seed() {
       code: "YGN-HQ",
       latitude: "16.8236000",
       longitude: "96.1309000",
-      radiusMeters: 300,
+      radiusMeters: 200,
       address: "M Tower, 381 Pyay Road, Kamayut Township, Yangon",
       isActive: true,
     })
@@ -93,8 +113,9 @@ async function seed() {
       code: "MDY-01",
       latitude: "21.9750000",
       longitude: "96.0836000",
-      radiusMeters: 250,
-      address: "73rd Street (between 30th & 31st Street), Chanayethazan, Mandalay",
+      radiusMeters: 200,
+      address:
+        "73rd Street (between 30th & 31st Street), Chanayethazan, Mandalay",
       isActive: true,
     })
     .returning();
@@ -108,7 +129,7 @@ async function seed() {
       code: "NPT-CC",
       latitude: "19.8355000",
       longitude: "96.1965000",
-      radiusMeters: 300,
+      radiusMeters: 200,
       address: "Near Naypyitaw Central Railway Station, Pobbathiri, Naypyitaw",
       isActive: true,
     })
@@ -119,17 +140,20 @@ async function seed() {
     .insert(schema.officeLocations)
     .values({
       orgId: acmeOrg.id,
-      name: "Operation & Development Office - Near Ocean Supercenter",
+      name: "Operation & Development Office - Housing 2",
       code: "OPS-DEV",
-      latitude: "16.8720000",
-      longitude: "96.1265000",
-      radiusMeters: 250,
-      address: "Near Ocean Supercenter Commercial Complex, Pyay Road, Mayangone, Yangon",
+      latitude: "19.805327347734696",
+      longitude: "96.15392109048683",
+      radiusMeters: 200,
+      address:
+        "Operation & Development Office - Near Ocean Supercenter, Housing 2, Pyinmana, Naypyitaw",
       isActive: true,
     })
     .returning();
 
-  console.log(`✓ 4 Offices created: ${yangonHq.name}, ${mandalayBranch.name}, ${naypyitawCallCenter.name}, ${oceanOpsDev.name}`);
+  console.log(
+    `✓ 4 Offices created: ${yangonHq.name}, ${mandalayBranch.name}, ${naypyitawCallCenter.name}, ${oceanOpsDev.name}`,
+  );
 
   // 4. Insert Departments
   const [execDept] = await db
@@ -185,7 +209,9 @@ async function seed() {
       isSubstitute: false,
     }));
   await db.insert(schema.publicHolidays).values(holidayRows);
-  console.log(`✓ Seeded ${holidayRows.length} Myanmar statutory public holidays (Dynamic Feed for ${currentYear})`);
+  console.log(
+    `✓ Seeded ${holidayRows.length} Myanmar statutory public holidays (Dynamic Feed for ${currentYear})`,
+  );
 
   // 6. Hash password
   const passwordHash = await bcrypt.hash("password123", 10);
@@ -208,7 +234,9 @@ async function seed() {
     })
     .returning();
 
-  console.log(`✓ Platform SuperAdmin provisioned: ${platformSuperadmin.email} (role: superadmin, orgId: null)`);
+  console.log(
+    `✓ Platform SuperAdmin provisioned: ${platformSuperadmin.email} (role: superadmin, orgId: null)`,
+  );
 
   // 7. Insert Hierarchy of 8 Corporate Users with 100% English Business Names
   // 1. Organization Administrator (Master Root Tenant Admin)
@@ -244,7 +272,7 @@ async function seed() {
       isOrgAdmin: false,
       branchId: yangonHq.id,
       employeeCode: "DIR-0001",
-      name: "Arthur Vance",
+      name: "Ko Kyaw",
       email: "director@omnihr.com",
       passwordHash,
       phone: "+95 9 111 222 333",
@@ -271,7 +299,7 @@ async function seed() {
       isOrgAdmin: false,
       branchId: yangonHq.id,
       employeeCode: "CEO-0001",
-      name: "Alexander Hayes",
+      name: "Ko Min",
       email: "ceo@omnihr.com",
       passwordHash,
       phone: "+95 9 111 222 444",
@@ -298,7 +326,7 @@ async function seed() {
       isOrgAdmin: false,
       branchId: yangonHq.id,
       employeeCode: "ADM-0001",
-      name: "Edward Cole",
+      name: "Nandar",
       email: "admin@omnihr.com",
       passwordHash,
       phone: "+95 9 111 333 555",
@@ -325,7 +353,7 @@ async function seed() {
       isOrgAdmin: false,
       branchId: yangonHq.id,
       employeeCode: "HR-0001",
-      name: "Elena Rostova",
+      name: "Thinzar",
       email: "hr@omnihr.com",
       passwordHash,
       phone: "+95 9 555 666 777",
@@ -352,7 +380,7 @@ async function seed() {
       isOrgAdmin: false,
       branchId: yangonHq.id,
       employeeCode: "FIN-0001",
-      name: "Liam Vance",
+      name: "Linn Linn",
       email: "finance@omnihr.com",
       passwordHash,
       phone: "+95 9 333 444 555",
@@ -379,7 +407,7 @@ async function seed() {
       isOrgAdmin: false,
       branchId: yangonHq.id,
       employeeCode: "MGR-0001",
-      name: "David Thorne",
+      name: "Ko Sone",
       email: "manager@omnihr.com",
       passwordHash,
       phone: "+95 9 789 432100",
@@ -412,7 +440,7 @@ async function seed() {
       isOrgAdmin: false,
       branchId: yangonHq.id,
       employeeCode: "EMP-0001",
-      name: "Sarah Jenkins",
+      name: "Chaw Chaw",
       email: "employee@omnihr.com",
       passwordHash,
       phone: "+95 9 234 890123",
@@ -437,7 +465,101 @@ async function seed() {
     })
     .returning();
 
-  console.log(`✓ 8 English-named Corporate Users created: ${orgAdmin.email}, ${director.email}, ${ceo.email}, ${adminUser.email}, ${hrUser.email}, ${financeUser.email}, ${manager.email}, ${employee.email}`);
+  // 9. Additional Team Members across Engineering, HR, and Finance for realistic Org Chart
+  const [empMinKhant, empSuSu, empMayThu, empKyawZin] = await db.insert(schema.users).values([
+    {
+      orgId: acmeOrg.id,
+      isOrgAdmin: false,
+      branchId: mandalayBranch.id,
+      employeeCode: "EMP-0002",
+      name: "Ko Min Khant",
+      email: "min.khant@omnihr.com",
+      passwordHash,
+      phone: "+95 9 441 223 344",
+      role: "employee",
+      roleId: orgRolesMap.get("employee"),
+      departmentId: engDept.id,
+      departmentName: engDept.name,
+      designation: "Backend & Cloud Engineer",
+      managerId: manager.id,
+      managerName: manager.name,
+      employmentType: "Permanent",
+      startDate: "2023-08-01",
+      baseSalary: "2400000.00",
+      allowances: "200000.00",
+      active: true,
+    },
+    {
+      orgId: acmeOrg.id,
+      isOrgAdmin: false,
+      branchId: oceanOpsDev.id,
+      employeeCode: "EMP-0003",
+      name: "Su Su Hlaing",
+      email: "susu.hlaing@omnihr.com",
+      passwordHash,
+      phone: "+95 9 442 556 677",
+      role: "employee",
+      roleId: orgRolesMap.get("employee"),
+      departmentId: engDept.id,
+      departmentName: engDept.name,
+      designation: "Frontend & Mobile Developer",
+      managerId: manager.id,
+      managerName: manager.name,
+      employmentType: "Permanent",
+      startDate: "2024-01-15",
+      baseSalary: "1900000.00",
+      allowances: "150000.00",
+      active: true,
+    },
+    {
+      orgId: acmeOrg.id,
+      isOrgAdmin: false,
+      branchId: yangonHq.id,
+      employeeCode: "HR-0002",
+      name: "May Thu Aung",
+      email: "may.aung@omnihr.com",
+      passwordHash,
+      phone: "+95 9 551 778 899",
+      role: "employee",
+      roleId: orgRolesMap.get("employee"),
+      departmentId: hrDept.id,
+      departmentName: hrDept.name,
+      designation: "People Operations Associate",
+      managerId: hrUser.id,
+      managerName: hrUser.name,
+      employmentType: "Permanent",
+      startDate: "2023-11-01",
+      baseSalary: "1600000.00",
+      allowances: "120000.00",
+      active: true,
+    },
+    {
+      orgId: acmeOrg.id,
+      isOrgAdmin: false,
+      branchId: yangonHq.id,
+      employeeCode: "FIN-0002",
+      name: "Kyaw Zin Htet",
+      email: "kyaw.htet@omnihr.com",
+      passwordHash,
+      phone: "+95 9 331 990 011",
+      role: "employee",
+      roleId: orgRolesMap.get("employee"),
+      departmentId: finDept.id,
+      departmentName: finDept.name,
+      designation: "Payroll & Tax Accountant",
+      managerId: financeUser.id,
+      managerName: financeUser.name,
+      employmentType: "Permanent",
+      startDate: "2023-06-15",
+      baseSalary: "1850000.00",
+      allowances: "150000.00",
+      active: true,
+    },
+  ]).returning();
+
+  console.log(
+    `✓ 8 English-named Corporate Users created: ${orgAdmin.email}, ${director.email}, ${ceo.email}, ${adminUser.email}, ${hrUser.email}, ${financeUser.email}, ${manager.email}, ${employee.email}`,
+  );
 
   // 8. Insert Leave Balances for Sarah Jenkins
   await db.insert(schema.leaveBalances).values([
@@ -514,17 +636,121 @@ async function seed() {
     },
   ]);
 
-  // 10. Insert Attendance Records (Daily summary + raw punch)
+  // 10. Insert Attendance Records (Today's live team roster + recent history)
+  const todayDateStr = new Date().toISOString().split("T")[0];
+  const yesterdayDate = new Date();
+  yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+  const yesterdayDateStr = yesterdayDate.toISOString().split("T")[0];
+
   await db.insert(schema.attendanceRecords).values([
     {
       orgId: acmeOrg.id,
       userId: employee.id,
       branchId: yangonHq.id,
-      date: "2026-11-20",
+      date: todayDateStr,
       status: "present",
-      clockInTime: "08:58:00",
-      clockOutTime: "17:30:00",
-      workMinutes: 512,
+      clockInTime: "08:55:00",
+      clockOutTime: null,
+      workMinutes: 0,
+      lateMinutes: 0,
+      undertimeMinutes: 0,
+      locationName: yangonHq.name,
+      source: "mobile_geo",
+    },
+    {
+      orgId: acmeOrg.id,
+      userId: empMinKhant.id,
+      branchId: mandalayBranch.id,
+      date: todayDateStr,
+      status: "remote",
+      clockInTime: "09:02:00",
+      clockOutTime: null,
+      workMinutes: 0,
+      lateMinutes: 0,
+      undertimeMinutes: 0,
+      locationName: "Remote Check-In (Mandalay)",
+      source: "mobile_geo",
+      note: "Working from client site",
+    },
+    {
+      orgId: acmeOrg.id,
+      userId: empSuSu.id,
+      branchId: oceanOpsDev.id,
+      date: todayDateStr,
+      status: "late",
+      clockInTime: "09:24:00",
+      clockOutTime: null,
+      workMinutes: 0,
+      lateMinutes: 24,
+      undertimeMinutes: 0,
+      locationName: oceanOpsDev.name,
+      source: "mobile_geo",
+    },
+    {
+      orgId: acmeOrg.id,
+      userId: manager.id,
+      branchId: yangonHq.id,
+      date: todayDateStr,
+      status: "present",
+      clockInTime: "08:45:00",
+      clockOutTime: null,
+      workMinutes: 0,
+      lateMinutes: 0,
+      undertimeMinutes: 0,
+      locationName: yangonHq.name,
+      source: "mobile_geo",
+    },
+    {
+      orgId: acmeOrg.id,
+      userId: hrUser.id,
+      branchId: yangonHq.id,
+      date: todayDateStr,
+      status: "present",
+      clockInTime: "08:50:00",
+      clockOutTime: null,
+      workMinutes: 0,
+      lateMinutes: 0,
+      undertimeMinutes: 0,
+      locationName: yangonHq.name,
+      source: "mobile_geo",
+    },
+    {
+      orgId: acmeOrg.id,
+      userId: empMayThu.id,
+      branchId: yangonHq.id,
+      date: todayDateStr,
+      status: "present",
+      clockInTime: "08:59:00",
+      clockOutTime: null,
+      workMinutes: 0,
+      lateMinutes: 0,
+      undertimeMinutes: 0,
+      locationName: yangonHq.name,
+      source: "mobile_geo",
+    },
+    {
+      orgId: acmeOrg.id,
+      userId: financeUser.id,
+      branchId: yangonHq.id,
+      date: todayDateStr,
+      status: "remote",
+      clockInTime: "09:00:00",
+      clockOutTime: null,
+      workMinutes: 0,
+      lateMinutes: 0,
+      undertimeMinutes: 0,
+      locationName: "Remote Check-In (Yangon)",
+      source: "mobile_geo",
+    },
+    {
+      orgId: acmeOrg.id,
+      userId: empKyawZin.id,
+      branchId: yangonHq.id,
+      date: todayDateStr,
+      status: "present",
+      clockInTime: "08:52:00",
+      clockOutTime: null,
+      workMinutes: 0,
       lateMinutes: 0,
       undertimeMinutes: 0,
       locationName: yangonHq.name,
@@ -534,15 +760,15 @@ async function seed() {
       orgId: acmeOrg.id,
       userId: employee.id,
       branchId: yangonHq.id,
-      date: "2026-11-19",
-      status: "remote",
-      clockInTime: "09:05:00",
-      clockOutTime: "17:35:00",
-      workMinutes: 510,
+      date: yesterdayDateStr,
+      status: "present",
+      clockInTime: "08:58:00",
+      clockOutTime: "17:30:00",
+      workMinutes: 512,
       lateMinutes: 0,
-      locationName: "Remote Punch (3.4 km from Yangon HQ)",
+      undertimeMinutes: 0,
+      locationName: yangonHq.name,
       source: "mobile_geo",
-      note: "Client consultation at Junction City",
     },
   ]);
 
@@ -699,10 +925,10 @@ async function seed() {
   9. Senior Software Engineer  : employee@omnihr.com (Role: employee)
 
   [Offices Seeded]
-  - Office 1 (Yangon HQ)     : M Tower (16.8236000, 96.1309000, Radius: 300m)
-  - Office 2 (Mandalay)      : 73rd Street (21.9750000, 96.0836000, Radius: 250m)
-  - Office 3 (Naypyitaw)     : Railway Station Call Center (19.8355000, 96.1965000, Radius: 300m)
-  - Office 4 (Ops & Dev)     : Near Ocean Supercenter (16.8720000, 96.1265000, Radius: 250m)
+  - Office 1 (Yangon HQ)     : M Tower (16.8236000, 96.1309000, Radius: 200m)
+  - Office 2 (Mandalay)      : 73rd Street (21.9750000, 96.0836000, Radius: 200m)
+  - Office 3 (Naypyitaw)     : Railway Station Call Center (19.8355000, 96.1965000, Radius: 200m)
+  - Office 4 (Ops & Dev)     : Housing 2 Solution Hub (19.805327347734696, 96.15392109048683, Radius: 200m)
 ===========================================================
   `);
 

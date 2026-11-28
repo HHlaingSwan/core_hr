@@ -6,11 +6,26 @@ import { db } from "../../db/index";
 import { users, refreshTokens, departments } from "../../db/schema/users";
 import { organizations } from "../../db/schema/organizations";
 import { officeLocations } from "../../db/schema/attendance";
-import { authenticate } from "../../middleware/auth";
+import {
+  authenticate,
+  getUserEffectivePermissions,
+  hasWebDashboardPermissions,
+} from "../../middleware/auth";
 
 // SHA-256 token hashing helper to protect refresh tokens at rest
 function hashToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
+}
+
+function formatUserRole(role: string, isOrgAdmin: boolean): string {
+  const r = (role || "employee").toLowerCase();
+  if (r === "superadmin") return "SuperAdmin";
+  if (isOrgAdmin || r === "org_admin" || r === "admin") return "Admin";
+  if (r === "hr") return "HR";
+  if (r === "manager") return "Manager";
+  if (r === "payroll" || r === "finance") return "Payroll";
+  if (r === "director" || r === "c_level") return r;
+  return r === "employee" ? "Employee" : r;
 }
 
 export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
@@ -240,10 +255,18 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       }
     }
 
-    // Role-based platform restriction: Standard employees are mobile ESS only
+    // Resolve merged permissions from direct users.permissions and assigned roleId
+    const effective = await getUserEffectivePermissions(user.id);
+
+    // Role & permission-based platform check: pure ESS employees without web role/permissions stay on Mobile ESS
     const clientHeader = request.headers["x-client-platform"];
     const isWebClient = client === "web" || clientHeader === "web";
-    if (isWebClient && user.role === "employee") {
+    const canAccessWeb =
+      effective.isOrgAdmin ||
+      user.role !== "employee" ||
+      hasWebDashboardPermissions(effective.permissions);
+
+    if (isWebClient && !canAccessWeb) {
       return reply.status(403).send({
         statusCode: 403,
         error: "Forbidden",
@@ -252,18 +275,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       });
     }
 
-    const roleCapitalized =
-      user.role === "superadmin"
-        ? "SuperAdmin"
-        : user.role === "manager"
-          ? "Manager"
-          : user.role === "admin"
-            ? "Admin"
-            : user.role === "hr"
-              ? "HR"
-              : user.role === "payroll"
-                ? "Payroll"
-                : "Employee";
+    const roleCapitalized = formatUserRole(user.role, effective.isOrgAdmin);
 
     const payload = {
       userId: user.id,
@@ -272,7 +284,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       name: user.name,
       orgId: user.orgId || undefined,
       branchId: user.branchId || undefined,
-      isOrgAdmin: user.isOrgAdmin,
+      isOrgAdmin: effective.isOrgAdmin,
     };
 
     const accessToken = app.jwt.sign(payload, { expiresIn: "1h" });
@@ -298,7 +310,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       user: {
         id: user.id,
         orgId: user.orgId,
-        isOrgAdmin: user.isOrgAdmin,
+        isOrgAdmin: effective.isOrgAdmin,
         branchId: user.branchId,
         employeeCode: user.employeeCode,
         fullName: user.name,
@@ -306,9 +318,10 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         phone: user.phone || "",
         avatarUrl: user.avatarUrl || undefined,
         role: roleCapitalized,
+        roleId: effective.roleId,
         department: user.departmentName || "General",
         designation: user.designation || "Staff",
-        permissions: user.permissions || undefined,
+        permissions: effective.permissions,
         mustChangePassword: user.mustChangePassword,
         tempPassword: user.tempPassword || undefined,
         joinDate: user.startDate || new Date().toISOString().split("T")[0],
@@ -332,23 +345,13 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       return reply.status(404).send({ message: "User not found" });
     }
 
-    const roleCapitalized =
-      user.role === "superadmin"
-        ? "SuperAdmin"
-        : user.role === "manager"
-          ? "Manager"
-          : user.role === "admin"
-            ? "Admin"
-            : user.role === "hr"
-              ? "HR"
-              : user.role === "payroll"
-                ? "Payroll"
-                : "Employee";
+    const effective = await getUserEffectivePermissions(user.id);
+    const roleCapitalized = formatUserRole(user.role, effective.isOrgAdmin);
 
     return reply.send({
       id: user.id,
       orgId: user.orgId,
-      isOrgAdmin: user.isOrgAdmin,
+      isOrgAdmin: effective.isOrgAdmin,
       branchId: user.branchId,
       employeeCode: user.employeeCode,
       fullName: user.name,
@@ -356,14 +359,88 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       phone: user.phone || "",
       avatarUrl: user.avatarUrl || undefined,
       role: roleCapitalized,
+      roleId: effective.roleId,
       department: user.departmentName || "General",
       designation: user.designation || "Staff",
-      permissions: user.permissions || undefined,
+      permissions: effective.permissions,
       mustChangePassword: user.mustChangePassword,
       joinDate: user.startDate || new Date().toISOString().split("T")[0],
+      probationEndDate: user.probationEndDate || undefined,
+      employmentType: user.employmentType || "Full-time",
+      employmentStatus: user.employmentStatus || "active",
       reportingManagerName: user.managerName || undefined,
       nrcNumber: user.nrcNumber || undefined,
       ssbNumber: user.ssbNumber || undefined,
+      dateOfBirth: user.dateOfBirth || undefined,
+      gender: user.gender || undefined,
+      maritalStatus: user.maritalStatus || undefined,
+      personalEmail: user.personalEmail || undefined,
+      currentAddress: user.currentAddress || undefined,
+      emergencyContactName: user.emergencyContactName || undefined,
+      emergencyContactRelationship: user.emergencyContactRelationship || undefined,
+      emergencyContactPhone: user.emergencyContactPhone || undefined,
+      bankName: user.bankName || undefined,
+      bankAccountHolderName: user.bankAccountHolderName || undefined,
+      bankAccountNumber: user.bankAccountNumber || undefined,
+      baseSalary: user.baseSalary || "0.00",
+      allowances: user.allowances || "0.00",
+      allowanceBreakdown: user.allowanceBreakdown || undefined,
+    });
+  });
+
+  // 3b. Self-Service Profile Update (Phone, Current Address, Profile Photo only)
+  app.patch<{
+    Body: {
+      phone?: string;
+      currentAddress?: string;
+      avatarUrl?: string;
+    };
+  }>("/me", { preHandler: [authenticate] }, async (request, reply) => {
+    const userId = request.user.userId;
+    const { phone, currentAddress, avatarUrl } = request.body || {};
+
+    if (
+      avatarUrl !== undefined &&
+      avatarUrl !== "" &&
+      !avatarUrl.startsWith("http://") &&
+      !avatarUrl.startsWith("https://") &&
+      !avatarUrl.startsWith("data:image/")
+    ) {
+      return reply.status(400).send({ message: "Invalid avatarUrl format" });
+    }
+
+    if (avatarUrl && avatarUrl.length > 1_500_000) {
+      return reply.status(400).send({ message: "Profile photo is too large (max ~1MB)" });
+    }
+
+    const updatePayload: Record<string, any> = { updatedAt: new Date() };
+    if (phone !== undefined) updatePayload.phone = phone.trim() || null;
+    if (currentAddress !== undefined) updatePayload.currentAddress = currentAddress.trim() || null;
+    if (avatarUrl !== undefined) updatePayload.avatarUrl = avatarUrl.trim() || null;
+
+    const [updated] = await db
+      .update(users)
+      .set(updatePayload)
+      .where(eq(users.id, userId))
+      .returning({
+        id: users.id,
+        phone: users.phone,
+        currentAddress: users.currentAddress,
+        avatarUrl: users.avatarUrl,
+      });
+
+    if (!updated) {
+      return reply.status(404).send({ message: "User not found" });
+    }
+
+    return reply.send({
+      message: "Profile updated successfully",
+      profile: {
+        id: updated.id,
+        phone: updated.phone || "",
+        currentAddress: updated.currentAddress || "",
+        avatarUrl: updated.avatarUrl || undefined,
+      },
     });
   });
 

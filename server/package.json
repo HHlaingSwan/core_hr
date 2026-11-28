@@ -18,7 +18,6 @@
     "db:superadmin": "tsx src/db/superadmin.ts",
     "db:seed": "tsx src/db/seed.ts",
     "db:sync-holidays": "tsx src/db/sync-holidays.ts",
-    "db:profile": "tsx src/db/profile-queries.ts",
     "db:studio": "drizzle-kit studio",
     "db:push": "drizzle-kit push"
   },

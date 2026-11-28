@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useCallback } from "react";
 import {
   View,
   Text,
@@ -15,7 +15,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
-import { useRouter } from "expo-router";
+import { useRouter, useFocusEffect } from "expo-router";
 import * as Haptics from "expo-haptics";
 import {
   Lock,
@@ -42,6 +42,13 @@ export default function ChangePasswordScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [replayKey, setReplayKey] = useState(0);
+
+  useFocusEffect(
+    useCallback(() => {
+      setReplayKey((prev) => prev + 1);
+    }, []),
+  );
 
   const keyboard = useAnimatedKeyboard();
 
@@ -85,7 +92,6 @@ export default function ChangePasswordScreen() {
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
       await logout();
-      router.replace("/login");
     } catch {
       router.replace("/login");
     }
@@ -116,8 +122,8 @@ export default function ChangePasswordScreen() {
           </View>
 
           {/* Native Panoramic Lottie Stage: Always visible, never hidden */}
-          <View className="w-full items-center justify-center px-2 mb-2 flex-1">
-            <LoadingAnimation width="100%" />
+          <View className="w-full items-center justify-center px-2 mb-2 flex-1 min-h-[140px]">
+            <LoadingAnimation width="100%" replayKey={replayKey} />
           </View>
         </View>
       </TouchableWithoutFeedback>

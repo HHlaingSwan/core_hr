@@ -41,7 +41,9 @@ async function provisionSuperAdmin() {
       .where(eq(schema.users.id, existing.id))
       .returning();
 
-    console.log(`✓ SuperAdmin updated successfully: ${updated.email} (Role: ${updated.role}, OrgID: ${updated.orgId ?? "Global Platform / NULL"})`);
+    console.log(
+      `✓ SuperAdmin updated successfully: ${updated.email} (Role: ${updated.role}, OrgID: ${updated.orgId ?? "Global Platform / NULL"})`,
+    );
   } else {
     const [created] = await db
       .insert(schema.users)
@@ -61,13 +63,17 @@ async function provisionSuperAdmin() {
       })
       .returning();
 
-    console.log(`✓ SuperAdmin created successfully: ${created.email} (Role: ${created.role}, OrgID: ${created.orgId ?? "Global Platform / NULL"})`);
+    console.log(
+      `✓ SuperAdmin created successfully: ${created.email} (Role: ${created.role}, OrgID: ${created.orgId ?? "Global Platform / NULL"})`,
+    );
   }
 
   console.log(`\nDefault SuperAdmin Credentials:`);
   console.log(`Email   : ${targetEmail}`);
   console.log(`Password: ${targetPassword}`);
-  console.log(`Scope   : Multi-Tenant Organization Creation & Tenant Lifecycle Only\n`);
+  console.log(
+    `Scope   : Multi-Tenant Organization Creation & Tenant Lifecycle Only\n`,
+  );
 
   await client.end();
   process.exit(0);

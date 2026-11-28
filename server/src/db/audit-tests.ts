@@ -3,10 +3,16 @@ import * as schema from "./schema/index";
 import { ilike, or, and, eq } from "drizzle-orm";
 
 async function auditTests() {
-  console.log("================================================================================");
+  console.log(
+    "================================================================================",
+  );
   console.log("  🔍 OMNI HR: Test Data Audit (#UNITTEST#)");
-  console.log("  Scans database tables for test-created records. Does NOT delete anything.");
-  console.log("================================================================================");
+  console.log(
+    "  Scans database tables for test-created records. Does NOT delete anything.",
+  );
+  console.log(
+    "================================================================================",
+  );
 
   let totalCount = 0;
 
@@ -25,9 +31,11 @@ async function auditTests() {
       .where(
         or(
           ilike(schema.users.name, "%#UNITTEST#%"),
+          ilike(schema.users.name, "%RBAC%"),
           ilike(schema.users.email, "%unittest%"),
-          ilike(schema.users.employeeCode, "%UNITTEST%")
-        )
+          ilike(schema.users.email, "%rabc%"),
+          ilike(schema.users.employeeCode, "%UNITTEST%"),
+        ),
       );
 
     if (testUsers.length > 0) {
@@ -52,12 +60,14 @@ async function auditTests() {
       .where(
         or(
           ilike(schema.expenseClaims.title, "%#UNITTEST#%"),
-          ilike(schema.expenseClaims.notes, "%#UNITTEST#%")
-        )
+          ilike(schema.expenseClaims.notes, "%#UNITTEST#%"),
+        ),
       );
 
     if (testClaims.length > 0) {
-      console.log(`\n📋 [expense_claims] (${testClaims.length} test record(s) found):`);
+      console.log(
+        `\n📋 [expense_claims] (${testClaims.length} test record(s) found):`,
+      );
       console.table(testClaims);
       totalCount += testClaims.length;
     } else {
@@ -78,7 +88,9 @@ async function auditTests() {
       .where(ilike(schema.attendanceRegularizations.reason, "%#UNITTEST#%"));
 
     if (testRegularizations.length > 0) {
-      console.log(`\n📋 [attendance_regularizations] (${testRegularizations.length} test record(s) found):`);
+      console.log(
+        `\n📋 [attendance_regularizations] (${testRegularizations.length} test record(s) found):`,
+      );
       console.table(testRegularizations);
       totalCount += testRegularizations.length;
     } else {
@@ -97,7 +109,9 @@ async function auditTests() {
       .where(ilike(schema.attendancePunches.note, "%#UNITTEST#%"));
 
     if (testPunches.length > 0) {
-      console.log(`\n📋 [attendance_punches] (${testPunches.length} test record(s) found):`);
+      console.log(
+        `\n📋 [attendance_punches] (${testPunches.length} test record(s) found):`,
+      );
       console.table(testPunches);
       totalCount += testPunches.length;
     } else {
@@ -118,12 +132,14 @@ async function auditTests() {
       .where(
         or(
           ilike(schema.attendanceRecords.note, "%#UNITTEST#%"),
-          ilike(schema.attendanceRecords.regularizeReason, "%#UNITTEST#%")
-        )
+          ilike(schema.attendanceRecords.regularizeReason, "%#UNITTEST#%"),
+        ),
       );
 
     if (testRecords.length > 0) {
-      console.log(`\n📋 [attendance_records] (${testRecords.length} test record(s) found):`);
+      console.log(
+        `\n📋 [attendance_records] (${testRecords.length} test record(s) found):`,
+      );
       console.table(testRecords);
       totalCount += testRecords.length;
     } else {
@@ -142,8 +158,8 @@ async function auditTests() {
       .where(
         and(
           ilike(schema.roles.name, "%#UNITTEST#%"),
-          eq(schema.roles.isSystemDefault, false)
-        )
+          eq(schema.roles.isSystemDefault, false),
+        ),
       );
 
     if (testRoles.length > 0) {
@@ -154,14 +170,22 @@ async function auditTests() {
       console.log("📋 [roles] (0 test records found)");
     }
 
-    console.log("\n--------------------------------------------------------------------------------");
+    console.log(
+      "\n--------------------------------------------------------------------------------",
+    );
     if (totalCount > 0) {
-      console.log(`Summary: Total of ${totalCount} test record(s) currently in the database.`);
-      console.log('👉 To delete these test records, run: npm run test:cleanup');
+      console.log(
+        `Summary: Total of ${totalCount} test record(s) currently in the database.`,
+      );
+      console.log("👉 To delete these test records, run: npm run test:cleanup");
     } else {
-      console.log("✨ Summary: Database is completely clean! 0 test records found.");
+      console.log(
+        "✨ Summary: Database is completely clean! 0 test records found.",
+      );
     }
-    console.log("================================================================================");
+    console.log(
+      "================================================================================",
+    );
   } finally {
     await client.end();
   }

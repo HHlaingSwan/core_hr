@@ -167,6 +167,8 @@ export interface LocationPunchResult {
   } | null;
   geofence: GeofenceResult | null;
   locationLabel: string;
+  streetAddress?: string;
+  isMocked?: boolean;
   verificationStatus: "verified" | "remote" | "unverified";
   error?: string;
 }
@@ -218,15 +220,32 @@ export async function acquirePunchLocation(
     }
 
     const { latitude, longitude, accuracy } = location.coords;
+    const isMocked = Boolean((location as any).mocked);
     const geofence = checkMultiOfficeGeofence(latitude, longitude, offices);
+
+    let streetAddress: string | undefined;
+    if (!geofence.isInside) {
+      try {
+        const [geo] = await Location.reverseGeocodeAsync({ latitude, longitude });
+        if (geo) {
+          streetAddress = [geo.street, geo.district, geo.city]
+            .filter(Boolean)
+            .join(", ");
+        }
+      } catch {
+        // Fallback silently if geocoder unavailable
+      }
+    }
 
     return {
       permissionStatus: "granted",
       coords: { latitude, longitude, accuracy },
       geofence,
+      streetAddress,
+      isMocked,
       locationLabel: geofence.isInside
         ? geofence.officeName
-        : `Off-Site (${geofence.formattedDistance})`,
+        : streetAddress || `Off-Site (${geofence.formattedDistance})`,
       verificationStatus: geofence.isInside ? "verified" : "remote",
     };
   } catch (err: any) {

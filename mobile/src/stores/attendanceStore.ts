@@ -53,6 +53,8 @@ export function checkIsEarlyDeparture(timeStr: string | null): boolean {
 
 export interface PunchLocationInfo {
   locationLabel: string;
+  address?: string;
+  isMocked?: boolean;
   verificationStatus: "verified" | "remote" | "unverified";
   distanceMeters?: number | null;
   formattedDistance?: string | null;
@@ -238,6 +240,8 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
       const locResult = await acquirePunchLocation(offices);
       locInfo = {
         locationLabel: locResult.locationLabel,
+        address: locResult.streetAddress,
+        isMocked: locResult.isMocked,
         verificationStatus: locResult.verificationStatus,
         distanceMeters: locResult.geofence?.distanceMeters ?? null,
         formattedDistance: locResult.geofence?.formattedDistance ?? null,
@@ -246,6 +250,30 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
     } catch {}
 
     set({ isLocating: false, lastLocation: locInfo });
+
+    // Block Mock Location / Fake GPS and log to server audit
+    if (locInfo.isMocked) {
+      const coords = locInfo.coords || { latitude: 0, longitude: 0 };
+      try {
+        if (isCheckedIn) {
+          await attendanceApi.checkOut({
+            latitude: coords.latitude,
+            longitude: coords.longitude,
+            isMockLocation: true,
+          });
+        } else {
+          await attendanceApi.checkIn({
+            latitude: coords.latitude,
+            longitude: coords.longitude,
+            isMockLocation: true,
+          });
+        }
+      } catch {}
+      set({
+        error: "Mock Location / Fake GPS detected. Punch blocked and incident logged.",
+      });
+      return;
+    }
 
     const now = new Date().toLocaleTimeString();
     const isInsideOffice = locInfo.verificationStatus === "verified";
@@ -327,7 +355,8 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
           },
         });
         await get().fetchSummary();
-      } catch {
+      } catch (err: any) {
+        set({ error: err?.response?.data?.message || err?.message || "Check-in failed" });
         await get().fetchSummary();
       }
     }
@@ -357,9 +386,12 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
         },
       });
       await get().fetchSummary();
-    } catch {
+    } catch (err: any) {
+      set({
+        error: err?.response?.data?.message || err?.message || "Check-out failed",
+        punchModal: null,
+      });
       await get().fetchSummary();
-      set({ punchModal: null });
     }
   },
 
@@ -381,8 +413,9 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
         const res = await attendanceApi.checkIn({
           latitude: coords.latitude,
           longitude: coords.longitude,
+          address: lastLocation?.address,
           isRemoteConfirmed: true,
-          remoteReason: reason || "Remote Check-In Request",
+          remoteReason: reason || "Outsite Duty",
         });
         const record = res as AttendanceRecordDto;
         set({
@@ -400,17 +433,21 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
           },
         });
         await get().fetchSummary();
-      } catch {
+      } catch (err: any) {
+        set({
+          error: err?.response?.data?.message || err?.message || "Check-in failed",
+          punchModal: null,
+        });
         await get().fetchSummary();
-        set({ punchModal: null });
       }
     } else {
       try {
         const res = await attendanceApi.checkOut({
           latitude: coords.latitude,
           longitude: coords.longitude,
+          address: lastLocation?.address,
           isRemoteConfirmed: true,
-          remoteReason: reason || "Remote Check-Out Request",
+          remoteReason: reason || "Outsite Duty",
         });
         const record = res as AttendanceRecordDto;
         set({
@@ -426,9 +463,12 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
           },
         });
         await get().fetchSummary();
-      } catch {
+      } catch (err: any) {
+        set({
+          error: err?.response?.data?.message || err?.message || "Check-out failed",
+          punchModal: null,
+        });
         await get().fetchSummary();
-        set({ punchModal: null });
       }
     }
   },

@@ -1,9 +1,14 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
-import { eq, and, desc, ne, sql } from "drizzle-orm";
+import { eq, and, desc, ne, sql, or, isNull, inArray } from "drizzle-orm";
 import { db } from "../../db/index";
-import { leaveBalances, leaveRequests, leaveAuditLogs, publicHolidays } from "../../db/schema/leaves";
+import { leaveBalances, leaveRequests, leaveAuditLogs, publicHolidays, leavePolicies } from "../../db/schema/leaves";
+import { attendanceAuditLogs, officeLocations } from "../../db/schema/attendance";
 import { users } from "../../db/schema/users";
-import { authenticate, authorize } from "../../middleware/auth";
+import {
+  authenticate,
+  authorizeRoleOrPermission,
+  getUserEffectivePermissions,
+} from "../../middleware/auth";
 import { cacheService } from "../../services/cache.service";
 import { queueService } from "../../services/queue.service";
 
@@ -116,7 +121,13 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
   app.get("/pending-approvals", async (request, reply) => {
     const { userId, orgId, role } = request.user;
 
-    const isHrOrAdmin = role === "admin" || role === "hr";
+    const effective = await getUserEffectivePermissions(userId);
+    const isHrOrAdmin =
+      effective.isOrgAdmin ||
+      effective.permissions.includes("*") ||
+      effective.permissions.includes("leaves:override") ||
+      (role === "hr" && effective.permissions.includes("leaves:approve")) ||
+      (!effective.hasExplicitPolicy && (role === "admin" || role === "hr"));
 
     // Waterfall filter:
     // 1. Never show own requests in pending approval queue (cannot self-approve)
@@ -143,6 +154,28 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
       .where(and(...conditions))
       .orderBy(desc(leaveRequests.appliedOn));
 
+    const userIds = Array.from(new Set(requests.map((r) => r.user.id)));
+    const currentYear = new Date().getFullYear();
+    const balances =
+      userIds.length > 0
+        ? await db
+            .select()
+            .from(leaveBalances)
+            .where(and(inArray(leaveBalances.userId, userIds), eq(leaveBalances.year, currentYear)))
+        : [];
+    const balanceMap = new Map(
+      balances.map((b) => [
+        `${b.userId}:${b.leaveType.toLowerCase()}`,
+        Math.max(
+          0,
+          parseFloat(b.allocatedDays) +
+            parseFloat(b.carriedOverDays) -
+            parseFloat(b.usedDays) -
+            parseFloat(b.pendingDays)
+        ),
+      ])
+    );
+
     const mapped = requests.map(({ req, user }) => ({
       id: req.id,
       code: req.code,
@@ -155,6 +188,7 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
       startDate: req.startDate,
       endDate: req.endDate,
       daysCount: parseFloat(req.daysCount),
+      remainingBalance: balanceMap.get(`${user.id}:${req.leaveType.toLowerCase()}`) ?? null,
       isHalfDay: req.isHalfDay,
       halfDayPeriod: req.halfDayPeriod || undefined,
       reason: req.reason,
@@ -192,12 +226,19 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
       return reply.status(404).send({ message: "User not found" });
     }
 
-    // Load statutory public holidays for organization
+    // Load statutory public holidays for organization (country/org-wide OR user's branch)
     const holidays = orgId
       ? await db
           .select({ date: publicHolidays.date })
           .from(publicHolidays)
-          .where(eq(publicHolidays.orgId, orgId))
+          .where(
+            and(
+              eq(publicHolidays.orgId, orgId),
+              user.branchId
+                ? or(isNull(publicHolidays.branchId), eq(publicHolidays.branchId, user.branchId))
+                : isNull(publicHolidays.branchId)
+            )
+          )
       : [];
     const holidaySet = new Set(holidays.map((h) => h.date));
 
@@ -208,6 +249,34 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
 
     if (daysCount <= 0) {
       daysCount = body.isHalfDay ? 0.5 : 1.0; // minimum 1 day or half day
+    }
+
+    // Enforce organization leave policy rules (half-day & medical certificate threshold)
+    if (orgId) {
+      const normalizedType = body.leaveType.toLowerCase();
+      const policyMatch = await db
+        .select()
+        .from(leavePolicies)
+        .where(eq(leavePolicies.orgId, orgId));
+      const matched = policyMatch.find(
+        (p) =>
+          p.leaveType.toLowerCase() === normalizedType ||
+          (normalizedType === "medical" && p.leaveType.toLowerCase() === "sick") ||
+          (normalizedType === "earned" && p.leaveType.toLowerCase() === "annual")
+      );
+      if (matched) {
+        if (body.isHalfDay && !matched.allowHalfDay) {
+          return reply.status(400).send({
+            message: `Half-day requests are not allowed for ${body.leaveType} leave.`,
+          });
+        }
+        const isMedical = normalizedType === "sick" || normalizedType === "medical";
+        if (isMedical && daysCount > matched.medicalCertThresholdDays && !body.attachmentUrl) {
+          return reply.status(400).send({
+            message: `A medical certificate attachment is required for medical leave exceeding ${matched.medicalCertThresholdDays} days.`,
+          });
+        }
+      }
     }
 
     const code = `LR-${Date.now().toString().slice(-6)}`;
@@ -347,7 +416,13 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
     }
 
     const isDirectManager = req.approverId === userId;
-    const isHrOrAdmin = role === "admin" || role === "hr";
+    const effective = await getUserEffectivePermissions(userId);
+    const isHrOrAdmin =
+      effective.isOrgAdmin ||
+      effective.permissions.includes("*") ||
+      effective.permissions.includes("leaves:override") ||
+      (role === "hr" && effective.permissions.includes("leaves:approve")) ||
+      (!effective.hasExplicitPolicy && (role === "admin" || role === "hr"));
 
     // Permission Enforcement: Must be either direct line manager or HR Admin (Option C)
     if (!isDirectManager && !isHrOrAdmin) {
@@ -498,37 +573,63 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
   // 6. GET /api/audit-logs (tenant immutable audit logs for Admin and Line Managers)
   app.get(
     "/audit-logs",
-    { preHandler: [authenticate, authorize(["admin", "manager", "hr", "c_level"])] },
+    {
+      preHandler: [
+        authenticate,
+        authorizeRoleOrPermission(
+          ["admin", "manager", "hr", "c_level"],
+          ["audit:view", "leaves:approve", "leaves:override"]
+        ),
+      ],
+    },
     async (request, reply) => {
       const orgId = request.user.orgId;
       if (!orgId) {
         return reply.status(400).send({ message: "Organization ID is required" });
       }
 
-      const logs = await db
-        .select({
-          id: leaveAuditLogs.id,
-          requestId: leaveAuditLogs.requestId,
-          requestCode: leaveRequests.code,
-          actorId: leaveAuditLogs.actorId,
-          actorName: users.name,
-          actorRole: users.role,
-          action: leaveAuditLogs.action,
-          fromStatus: leaveAuditLogs.fromStatus,
-          toStatus: leaveAuditLogs.toStatus,
-          comment: leaveAuditLogs.comment,
-          createdAt: leaveAuditLogs.createdAt,
-        })
-        .from(leaveAuditLogs)
-        .leftJoin(users, eq(leaveAuditLogs.actorId, users.id))
-        .leftJoin(leaveRequests, eq(leaveAuditLogs.requestId, leaveRequests.id))
-        .where(eq(leaveAuditLogs.orgId, orgId))
-        .orderBy(desc(leaveAuditLogs.createdAt))
-        .limit(100);
+      const [leaveLogs, attLogs] = await Promise.all([
+        db
+          .select({
+            id: leaveAuditLogs.id,
+            requestId: leaveAuditLogs.requestId,
+            requestCode: leaveRequests.code,
+            actorId: leaveAuditLogs.actorId,
+            actorName: users.name,
+            actorRole: users.role,
+            action: leaveAuditLogs.action,
+            fromStatus: leaveAuditLogs.fromStatus,
+            toStatus: leaveAuditLogs.toStatus,
+            comment: leaveAuditLogs.comment,
+            createdAt: leaveAuditLogs.createdAt,
+          })
+          .from(leaveAuditLogs)
+          .leftJoin(users, eq(leaveAuditLogs.actorId, users.id))
+          .leftJoin(leaveRequests, eq(leaveAuditLogs.requestId, leaveRequests.id))
+          .where(eq(leaveAuditLogs.orgId, orgId))
+          .orderBy(desc(leaveAuditLogs.createdAt))
+          .limit(80),
+        db
+          .select({
+            id: attendanceAuditLogs.id,
+            actorId: attendanceAuditLogs.actorId,
+            actorName: users.name,
+            actorRole: users.role,
+            action: attendanceAuditLogs.action,
+            severity: attendanceAuditLogs.severity,
+            comment: attendanceAuditLogs.comment,
+            metadata: attendanceAuditLogs.metadata,
+            createdAt: attendanceAuditLogs.createdAt,
+          })
+          .from(attendanceAuditLogs)
+          .leftJoin(users, eq(attendanceAuditLogs.actorId, users.id))
+          .where(eq(attendanceAuditLogs.orgId, orgId))
+          .orderBy(desc(attendanceAuditLogs.createdAt))
+          .limit(80),
+      ]);
 
-      return reply.send({
-        count: logs.length,
-        auditLogs: logs.map((l) => ({
+      const merged = [
+        ...leaveLogs.map((l) => ({
           id: l.id,
           requestId: l.requestId,
           requestCode: l.requestCode,
@@ -536,12 +637,227 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
           actorName: l.actorName || "System Actor",
           actorRole: l.actorRole || "Admin",
           action: l.action,
+          severity: "info" as const,
           fromStatus: l.fromStatus,
           toStatus: l.toStatus,
           comment: l.comment,
           timestamp: l.createdAt.toISOString(),
         })),
+        ...attLogs.map((a) => ({
+          id: a.id,
+          requestId: null,
+          requestCode: a.action,
+          actorId: a.actorId,
+          actorName: a.actorName || "Employee",
+          actorRole: a.actorRole || "staff",
+          action: a.action,
+          severity: a.severity,
+          fromStatus: null,
+          toStatus: a.action === "MOCK_GPS_BLOCKED" ? "BLOCKED" : null,
+          comment: a.comment,
+          timestamp: a.createdAt.toISOString(),
+        })),
+      ].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+
+      return reply.send({
+        count: merged.length,
+        auditLogs: merged.slice(0, 100),
       });
+    }
+  );
+
+  // 7. Leave Policies (GET & PUT)
+  app.get("/policies", async (request, reply) => {
+    const orgId = request.user.orgId;
+    if (!orgId) {
+      return reply.status(400).send({ message: "Organization ID is required" });
+    }
+
+    let policies = await db
+      .select()
+      .from(leavePolicies)
+      .where(eq(leavePolicies.orgId, orgId));
+
+    if (policies.length === 0) {
+      const defaults = [
+        { orgId, leaveType: "Casual", annualEntitlement: "6.00", allowHalfDay: true, medicalCertThresholdDays: 2 },
+        { orgId, leaveType: "Annual", annualEntitlement: "10.00", allowHalfDay: true, medicalCertThresholdDays: 2 },
+        { orgId, leaveType: "Sick", annualEntitlement: "30.00", allowHalfDay: true, medicalCertThresholdDays: 2 },
+        { orgId, leaveType: "Unpaid", annualEntitlement: "30.00", allowHalfDay: true, medicalCertThresholdDays: 2 },
+      ];
+      policies = await db.insert(leavePolicies).values(defaults).returning();
+    }
+
+    return reply.send({
+      policies: policies.map((p) => ({
+        id: p.id,
+        leaveType: p.leaveType,
+        annualEntitlement: parseFloat(p.annualEntitlement),
+        allowHalfDay: p.allowHalfDay,
+        medicalCertThresholdDays: p.medicalCertThresholdDays,
+        isActive: p.isActive,
+      })),
+    });
+  });
+
+  app.put<{
+    Body: {
+      policies: Array<{
+        leaveType: string;
+        annualEntitlement: number;
+        allowHalfDay: boolean;
+        medicalCertThresholdDays: number;
+        isActive?: boolean;
+      }>;
+    };
+  }>(
+    "/policies",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["leaves:override", "employees:manage"])] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "Organization ID is required" });
+      }
+      const items = request.body?.policies;
+      if (!Array.isArray(items) || items.length === 0) {
+        return reply.status(400).send({ message: "policies array is required" });
+      }
+
+      const updated = await db.transaction(async (tx) => {
+        const results = [];
+        for (const item of items) {
+          const [existing] = await tx
+            .select()
+            .from(leavePolicies)
+            .where(and(eq(leavePolicies.orgId, orgId), eq(leavePolicies.leaveType, item.leaveType)))
+            .limit(1);
+
+          if (existing) {
+            const [row] = await tx
+              .update(leavePolicies)
+              .set({
+                annualEntitlement: Number(item.annualEntitlement || 0).toFixed(2),
+                allowHalfDay: Boolean(item.allowHalfDay),
+                medicalCertThresholdDays: Math.max(0, Number(item.medicalCertThresholdDays) || 0),
+                isActive: item.isActive ?? true,
+                updatedAt: new Date(),
+              })
+              .where(eq(leavePolicies.id, existing.id))
+              .returning();
+            results.push(row);
+          } else {
+            const [row] = await tx
+              .insert(leavePolicies)
+              .values({
+                orgId,
+                leaveType: item.leaveType,
+                annualEntitlement: Number(item.annualEntitlement || 0).toFixed(2),
+                allowHalfDay: Boolean(item.allowHalfDay),
+                medicalCertThresholdDays: Math.max(0, Number(item.medicalCertThresholdDays) || 0),
+                isActive: item.isActive ?? true,
+              })
+              .returning();
+            results.push(row);
+          }
+        }
+        return results;
+      });
+
+      return reply.send({
+        message: "Leave policies updated",
+        policies: updated.map((p) => ({
+          id: p.id,
+          leaveType: p.leaveType,
+          annualEntitlement: parseFloat(p.annualEntitlement),
+          allowHalfDay: p.allowHalfDay,
+          medicalCertThresholdDays: p.medicalCertThresholdDays,
+          isActive: p.isActive,
+        })),
+      });
+    }
+  );
+
+  // 8. Public Holidays CRUD (Country / Branch-Scoped)
+  app.get<{ Querystring: { year?: number; branchId?: string } }>(
+    "/holidays",
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "Organization ID is required" });
+      }
+      const { year, branchId } = request.query || {};
+      const conditions = [eq(publicHolidays.orgId, orgId)];
+      if (year) conditions.push(eq(publicHolidays.year, Number(year)));
+      if (branchId) {
+        conditions.push(or(isNull(publicHolidays.branchId), eq(publicHolidays.branchId, branchId))!);
+      }
+
+      const rows = await db
+        .select({
+          id: publicHolidays.id,
+          name: publicHolidays.name,
+          date: publicHolidays.date,
+          year: publicHolidays.year,
+          branchId: publicHolidays.branchId,
+          branchName: officeLocations.name,
+          isSubstitute: publicHolidays.isSubstitute,
+        })
+        .from(publicHolidays)
+        .leftJoin(officeLocations, eq(publicHolidays.branchId, officeLocations.id))
+        .where(and(...conditions))
+        .orderBy(publicHolidays.date);
+
+      return reply.send({ holidays: rows });
+    }
+  );
+
+  app.post<{
+    Body: { name: string; date: string; branchId?: string | null; isSubstitute?: boolean };
+  }>(
+    "/holidays",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["leaves:override", "employees:manage"])] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "Organization ID is required" });
+      }
+      const { name, date, branchId, isSubstitute = false } = request.body || {};
+      if (!name?.trim() || !date) {
+        return reply.status(400).send({ message: "name and date are required" });
+      }
+      const year = new Date(date).getFullYear();
+
+      const [created] = await db
+        .insert(publicHolidays)
+        .values({
+          orgId,
+          branchId: branchId || null,
+          name: name.trim(),
+          date,
+          year,
+          isSubstitute,
+        })
+        .returning();
+
+      return reply.status(201).send(created);
+    }
+  );
+
+  app.delete<{ Params: { id: string } }>(
+    "/holidays/:id",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["leaves:override", "employees:manage"])] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      const { id } = request.params;
+      const [deleted] = await db
+        .delete(publicHolidays)
+        .where(and(eq(publicHolidays.id, id), orgId ? eq(publicHolidays.orgId, orgId) : undefined))
+        .returning();
+
+      if (!deleted) {
+        return reply.status(404).send({ message: "Holiday not found" });
+      }
+      return reply.send({ message: "Holiday removed", id: deleted.id });
     }
   );
 };

@@ -10,6 +10,8 @@ export interface EmployeeDto {
   role: string;
   departmentId?: string;
   departmentName?: string;
+  branchId?: string;
+  branchName?: string;
   designation?: string;
   managerId?: string;
   managerName?: string;
@@ -29,10 +31,12 @@ export const employeesApi = {
   getDirectory: async (params?: {
     search?: string;
     departmentId?: string;
+    branchId?: string;
     role?: string;
+    scope?: string;
   }): Promise<EmployeesResponseDto> => {
     const response = await apiClient.get<EmployeesResponseDto>('/employees', {
-      params,
+      params: { scope: 'directory', ...params },
     });
     return response.data;
   },

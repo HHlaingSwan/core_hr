@@ -21,16 +21,19 @@ import {
 } from "lucide-react-native";
 import { LeaveRequestDto } from "../../../types/leave";
 import { ThemeConfig } from "../../../constants/theme";
+import { SkeletonBox, LeaveDetailSkeleton } from "../../common/SkeletonLoader";
 
 export interface LeaveRequestDetailSheetProps {
   visible: boolean;
   request: LeaveRequestDto | null;
+  isLoading?: boolean;
   onClose: () => void;
 }
 
 export function LeaveRequestDetailSheet({
   visible,
   request,
+  isLoading = false,
   onClose,
 }: LeaveRequestDetailSheetProps) {
   const insets = useSafeAreaInsets();
@@ -113,8 +116,7 @@ export function LeaveRequestDetailSheet({
     }),
   ).current;
 
-  if (!visible && !request) return null;
-  if (!request) return null;
+  if (!visible) return null;
 
   const handleDismiss = () => {
     if (isClosingRef.current) return;
@@ -139,8 +141,8 @@ export function LeaveRequestDetailSheet({
     });
   };
 
-  const isPending = request.status === "Pending";
-  const isApproved = request.status === "Approved";
+  const isPending = request?.status === "Pending";
+  const isApproved = request?.status === "Approved";
 
   return (
     <Modal
@@ -196,9 +198,15 @@ export function LeaveRequestDetailSheet({
               <Text className="text-lg font-extrabold text-content-primary tracking-tight">
                 Leave Request Details
               </Text>
-              <Text className="text-xs font-semibold text-content-secondary mt-0.5">
-                Reference ID: #{request.id.toUpperCase()}
-              </Text>
+              {isLoading || !request ? (
+                <View className="mt-1">
+                  <SkeletonBox width={140} height={11} borderRadius={4} />
+                </View>
+              ) : (
+                <Text className="text-xs font-semibold text-content-secondary mt-0.5">
+                  Reference ID: #{request.id.toUpperCase()}
+                </Text>
+              )}
             </View>
           </View>
 
@@ -212,188 +220,214 @@ export function LeaveRequestDetailSheet({
               gap: 16,
             }}
           >
-            {/* Hero Request Summary Card */}
-            <View className="bg-white border border-[#E2E5E9] rounded-2xl p-4 shadow-sm shadow-slate-900/5 gap-3.5">
-              <View className="flex-row items-start justify-between">
-                <View className="flex-1 pr-2">
-                  <Text className="text-xl font-extrabold text-content-primary tracking-tight">
-                    {request.leaveType} Leave
-                  </Text>
-                  <Text className="text-xs font-semibold text-content-secondary mt-0.5">
-                    {request.isHalfDay
-                      ? `Half Day (${request.halfDayPeriod || "Day period"}) · 0.5 working day`
-                      : `${request.daysCount} working ${request.daysCount === 1 ? "day" : "days"}`}
-                  </Text>
-                </View>
-
-                {/* Pure Typographic Status (No badge box!) */}
-                <View className="flex-row items-center gap-1.5 shrink-0 pt-0.5">
-                  <View
-                    className={`w-2 h-2 rounded-full ${
-                      isPending
-                        ? "bg-orange-500"
-                        : isApproved
-                          ? "bg-emerald-500"
-                          : "bg-rose-500"
-                    }`}
-                  />
-                  <Text
-                    className={`text-xs font-bold ${
-                      isPending
-                        ? "text-orange-600"
-                        : isApproved
-                          ? "text-emerald-600"
-                          : "text-rose-600"
-                    }`}
-                  >
-                    {isPending
-                      ? "Pending review"
-                      : isApproved
-                        ? "Approved"
-                        : "Declined"}
-                  </Text>
-                </View>
-              </View>
-
-              {/* Schedule Strip */}
-              <View className="p-3 rounded-xl bg-[#F8FAFC] border border-[#EEF2F6] flex-row items-center justify-between">
-                <View className="flex-row items-center gap-2">
-                  <Calendar size={15} color={ThemeConfig.brand.primary} />
-                  <Text selectable className="text-xs font-bold text-content-primary">
-                    {request.startDate} – {request.endDate}
-                  </Text>
-                </View>
-                <Text className="text-xs font-mono font-bold text-content-secondary">
-                  {request.daysCount}d deducted
-                </Text>
-              </View>
-            </View>
-
-            {/* Approval Journey Timeline Card */}
-            <View className="bg-white border border-[#E2E5E9] rounded-2xl p-4 shadow-sm shadow-slate-900/5 gap-3">
-              <Text className="text-xs font-bold uppercase tracking-wider text-content-secondary">
-                Authorization Journey
-              </Text>
-
-              {/* Timeline nodes */}
-              <View className="pl-1 pt-1">
-                {/* Node 1: Submission */}
-                <View className="flex-row items-start gap-3 relative">
-                  {/* Vertical connector line */}
-                  <View className="w-0.5 absolute left-[7px] top-[16px] bottom-[-16px] bg-[#E2E8F0]" />
-                  <View className="w-4 h-4 rounded-full bg-emerald-500 items-center justify-center shrink-0 z-10 mt-0.5">
-                    <View className="w-1.5 h-1.5 rounded-full bg-white" />
-                  </View>
-                  <View className="flex-1 pb-4">
-                    <Text className="text-xs font-bold text-content-primary">
-                      Request Submitted
-                    </Text>
-                    <Text className="text-[11px] text-content-secondary mt-0.5">
-                      Submitted on {request.appliedOn}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Node 2: Lead Routing */}
-                <View className="flex-row items-start gap-3 relative">
-                  <View className="w-0.5 absolute left-[7px] top-[16px] bottom-[-16px] bg-[#E2E8F0]" />
-                  <View
-                    className={`w-4 h-4 rounded-full ${
-                      isPending ? "bg-orange-500" : "bg-emerald-500"
-                    } items-center justify-center shrink-0 z-10 mt-0.5`}
-                  >
-                    <View className="w-1.5 h-1.5 rounded-full bg-white" />
-                  </View>
-                  <View className="flex-1 pb-4">
-                    <Text className="text-xs font-bold text-content-primary">
-                      {isPending ? "Under Lead Review" : "Reviewed by Lead"}
-                    </Text>
-                    <Text className="text-[11px] text-content-secondary mt-0.5">
-                      Approving Lead: {request.approvedOrRejectedBy || "David Thorne (Engineering Director)"}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Node 3: Decision */}
-                <View className="flex-row items-start gap-3 relative">
-                  <View
-                    className={`w-4 h-4 rounded-full ${
-                      isPending
-                        ? "bg-slate-300"
-                        : isApproved
-                          ? "bg-emerald-500"
-                          : "bg-rose-500"
-                    } items-center justify-center shrink-0 z-10 mt-0.5`}
-                  >
-                    <View className="w-1.5 h-1.5 rounded-full bg-white" />
-                  </View>
-                  <View className="flex-1">
-                    <Text className="text-xs font-bold text-content-primary">
-                      {isPending
-                        ? "Awaiting Lead Decision"
-                        : isApproved
-                          ? "Application Approved"
-                          : "Application Declined"}
-                    </Text>
-                    <Text className="text-[11px] text-content-secondary mt-0.5">
-                      {isPending
-                        ? "Estimated authorization within 24 working hours."
-                        : request.managerComment
-                          ? `Decision note: "${request.managerComment}"`
-                          : `Recorded by ${request.approvedOrRejectedBy || "David Thorne"}`}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-            </View>
-
-            {/* Submitted Reason Card */}
-            <View className="bg-white border border-[#E2E5E9] rounded-2xl p-4 shadow-sm shadow-slate-900/5 gap-2">
-              <View className="flex-row items-center gap-2">
-                <FileText size={15} color="#64748B" />
-                <Text className="text-xs font-bold uppercase tracking-wider text-content-secondary">
-                  Applicant Reason
-                </Text>
-              </View>
-              <Text selectable className="text-sm text-content-primary leading-6 italic">
-                &quot;{request.reason}&quot;
-              </Text>
-            </View>
-
-            {/* Medical Certificate / Attachment (if any) */}
-            {request.attachmentUrl ? (
-              <View className="bg-white border border-[#E2E5E9] rounded-2xl p-4 shadow-sm shadow-slate-900/5 gap-2.5">
-                <View className="flex-row items-center gap-2">
-                  <Paperclip size={15} color="#64748B" />
-                  <Text className="text-xs font-bold uppercase tracking-wider text-content-secondary">
-                    Supporting Document
-                  </Text>
-                </View>
-                <Image
-                  source={{ uri: request.attachmentUrl }}
-                  className="w-full h-44 rounded-xl bg-slate-100 border border-slate-200"
-                  resizeMode="cover"
-                />
-              </View>
-            ) : null}
-
-            {/* Policy & Payroll Impact Notice */}
-            <View className="p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] gap-1">
-              <View className="flex-row items-center gap-1.5">
-                <AlertCircle size={14} color="#64748B" />
-                <Text className="text-xs font-bold text-content-primary">
-                  Payroll & Attendance Reflection
-                </Text>
-              </View>
-              <Text className="text-xs text-content-secondary leading-5">
-                {request.leaveType === "Unpaid"
-                  ? "Unpaid leave will reflect as an itemized salary deduction on your monthly MMK payslip."
-                  : "Paid leave hours are credited as full working days with zero penalty or deduction."}
-              </Text>
-            </View>
+            {isLoading || !request ? (
+              <LeaveDetailSkeleton />
+            ) : (
+              <LeaveDetailContent
+                request={request}
+                isPending={isPending}
+                isApproved={isApproved}
+              />
+            )}
           </ScrollView>
         </Animated.View>
       </View>
     </Modal>
+  );
+}
+
+interface LeaveDetailContentProps {
+  request: LeaveRequestDto;
+  isPending: boolean;
+  isApproved: boolean;
+}
+
+function LeaveDetailContent({
+  request,
+  isPending,
+  isApproved,
+}: LeaveDetailContentProps) {
+  return (
+    <>
+      {/* Hero Request Summary Card */}
+      <View className="bg-white border border-[#E2E5E9] rounded-2xl p-4 shadow-sm shadow-slate-900/5 gap-3.5">
+        <View className="flex-row items-start justify-between">
+          <View className="flex-1 pr-2">
+            <Text className="text-xl font-extrabold text-content-primary tracking-tight">
+              {request.leaveType} Leave
+            </Text>
+            <Text className="text-xs font-semibold text-content-secondary mt-0.5">
+              {request.isHalfDay
+                ? `Half Day (${request.halfDayPeriod || "Day period"}) · 0.5 working day`
+                : `${request.daysCount} working ${request.daysCount === 1 ? "day" : "days"}`}
+            </Text>
+          </View>
+
+          {/* Pure Typographic Status (No badge box!) */}
+          <View className="flex-row items-center gap-1.5 shrink-0 pt-0.5">
+            <View
+              className={`w-2 h-2 rounded-full ${
+                isPending
+                  ? "bg-orange-500"
+                  : isApproved
+                    ? "bg-emerald-500"
+                    : "bg-rose-500"
+              }`}
+            />
+            <Text
+              className={`text-xs font-bold ${
+                isPending
+                  ? "text-orange-600"
+                  : isApproved
+                    ? "text-emerald-600"
+                    : "text-rose-600"
+              }`}
+            >
+              {isPending
+                ? "Pending review"
+                : isApproved
+                  ? "Approved"
+                  : "Declined"}
+            </Text>
+          </View>
+        </View>
+
+        {/* Schedule Strip */}
+        <View className="p-3 rounded-xl bg-[#F8FAFC] border border-[#EEF2F6] flex-row items-center justify-between">
+          <View className="flex-row items-center gap-2">
+            <Calendar size={15} color={ThemeConfig.brand.primary} />
+            <Text selectable className="text-xs font-bold text-content-primary">
+              {request.startDate} – {request.endDate}
+            </Text>
+          </View>
+          <Text className="text-xs font-mono font-bold text-content-secondary">
+            {request.daysCount}d deducted
+          </Text>
+        </View>
+      </View>
+
+      {/* Approval Journey Timeline Card */}
+      <View className="bg-white border border-[#E2E5E9] rounded-2xl p-4 shadow-sm shadow-slate-900/5 gap-3">
+        <Text className="text-xs font-bold uppercase tracking-wider text-content-secondary">
+          Authorization Journey
+        </Text>
+
+        {/* Timeline nodes */}
+        <View className="pl-1 pt-1">
+          {/* Node 1: Submission */}
+          <View className="flex-row items-start gap-3 relative">
+            {/* Vertical connector line */}
+            <View className="w-0.5 absolute left-[7px] top-[16px] bottom-[-16px] bg-[#E2E8F0]" />
+            <View className="w-4 h-4 rounded-full bg-emerald-500 items-center justify-center shrink-0 z-10 mt-0.5">
+              <View className="w-1.5 h-1.5 rounded-full bg-white" />
+            </View>
+            <View className="flex-1 pb-4">
+              <Text className="text-xs font-bold text-content-primary">
+                Request Submitted
+              </Text>
+              <Text className="text-[11px] text-content-secondary mt-0.5">
+                Submitted on {request.appliedOn}
+              </Text>
+            </View>
+          </View>
+
+          {/* Node 2: Lead Routing */}
+          <View className="flex-row items-start gap-3 relative">
+            <View className="w-0.5 absolute left-[7px] top-[16px] bottom-[-16px] bg-[#E2E8F0]" />
+            <View
+              className={`w-4 h-4 rounded-full ${
+                isPending ? "bg-orange-500" : "bg-emerald-500"
+              } items-center justify-center shrink-0 z-10 mt-0.5`}
+            >
+              <View className="w-1.5 h-1.5 rounded-full bg-white" />
+            </View>
+            <View className="flex-1 pb-4">
+              <Text className="text-xs font-bold text-content-primary">
+                {isPending ? "Under Lead Review" : "Reviewed by Lead"}
+              </Text>
+              <Text className="text-[11px] text-content-secondary mt-0.5">
+                Approving Lead: {request.approvedOrRejectedBy || "David Thorne (Engineering Director)"}
+              </Text>
+            </View>
+          </View>
+
+          {/* Node 3: Decision */}
+          <View className="flex-row items-start gap-3 relative">
+            <View
+              className={`w-4 h-4 rounded-full ${
+                isPending
+                  ? "bg-slate-300"
+                  : isApproved
+                    ? "bg-emerald-500"
+                    : "bg-rose-500"
+              } items-center justify-center shrink-0 z-10 mt-0.5`}
+            >
+              <View className="w-1.5 h-1.5 rounded-full bg-white" />
+            </View>
+            <View className="flex-1">
+              <Text className="text-xs font-bold text-content-primary">
+                {isPending
+                  ? "Awaiting Lead Decision"
+                  : isApproved
+                    ? "Application Approved"
+                    : "Application Declined"}
+              </Text>
+              <Text className="text-[11px] text-content-secondary mt-0.5">
+                {isPending
+                  ? "Estimated authorization within 24 working hours."
+                  : request.managerComment
+                    ? `Decision note: "${request.managerComment}"`
+                    : `Recorded by ${request.approvedOrRejectedBy || "David Thorne"}`}
+              </Text>
+            </View>
+          </View>
+        </View>
+      </View>
+
+      {/* Submitted Reason Card */}
+      <View className="bg-white border border-[#E2E5E9] rounded-2xl p-4 shadow-sm shadow-slate-900/5 gap-2">
+        <View className="flex-row items-center gap-2">
+          <FileText size={15} color="#64748B" />
+          <Text className="text-xs font-bold uppercase tracking-wider text-content-secondary">
+            Applicant Reason
+          </Text>
+        </View>
+        <Text selectable className="text-sm text-content-primary leading-6 italic">
+          &quot;{request.reason}&quot;
+        </Text>
+      </View>
+
+      {/* Medical Certificate / Attachment (if any) */}
+      {request.attachmentUrl ? (
+        <View className="bg-white border border-[#E2E5E9] rounded-2xl p-4 shadow-sm shadow-slate-900/5 gap-2.5">
+          <View className="flex-row items-center gap-2">
+            <Paperclip size={15} color="#64748B" />
+            <Text className="text-xs font-bold uppercase tracking-wider text-content-secondary">
+              Supporting Document
+            </Text>
+          </View>
+          <Image
+            source={{ uri: request.attachmentUrl }}
+            className="w-full h-44 rounded-xl bg-slate-100 border border-slate-200"
+            resizeMode="cover"
+          />
+        </View>
+      ) : null}
+
+      {/* Policy & Payroll Impact Notice */}
+      <View className="p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] gap-1">
+        <View className="flex-row items-center gap-1.5">
+          <AlertCircle size={14} color="#64748B" />
+          <Text className="text-xs font-bold text-content-primary">
+            Payroll & Attendance Reflection
+          </Text>
+        </View>
+        <Text className="text-xs text-content-secondary leading-5">
+          {request.leaveType === "Unpaid"
+            ? "Unpaid leave will reflect as an itemized salary deduction on your monthly MMK payslip."
+            : "Paid leave hours are credited as full working days with zero penalty or deduction."}
+        </Text>
+      </View>
+    </>
   );
 }

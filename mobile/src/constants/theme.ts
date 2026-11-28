@@ -55,6 +55,18 @@ export interface ThemeTokens {
  * Centralized Design Tokens for the Enterprise HR Mobile App.
  * Driven directly by `colors.js` — the SINGLE file where all mobile colors are configured!
  */
+export const FontTokens = {
+  heading: 'PlusJakartaSans_600SemiBold',
+  headingBold: 'PlusJakartaSans_700Bold',
+  body: 'Inter_400Regular',
+  bodyMedium: 'Inter_500Medium',
+  bodySemiBold: 'Inter_600SemiBold',
+  bodyBold: 'Inter_700Bold',
+  myanmar: 'Pyidaungsu',
+  myanmarBold: 'Pyidaungsu-Bold',
+  numbers: 'Inter_500Medium',
+} as const
+
 export const ThemeConfig: ThemeTokens = ColorsData;
 export type AppTheme = typeof ThemeConfig;
 

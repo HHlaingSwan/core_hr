@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useCallback } from "react";
 import {
   View,
   Text,
@@ -15,10 +15,9 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
-import { useRouter } from "expo-router";
+import { useRouter, useFocusEffect } from "expo-router";
 import * as Haptics from "expo-haptics";
 import * as LocalAuthentication from "expo-local-authentication";
-import * as SecureStore from "expo-secure-store";
 import {
   Mail,
   Lock,
@@ -32,12 +31,17 @@ import {
 import { ThemeConfig } from "../constants/theme";
 import { useAuthStore, useToastStore } from "../stores";
 import { LoadingAnimation } from "../components/common/LoadingAnimation";
-import { authApi } from "../api/authApi";
+import {
+  BiometricAccountMeta,
+  getBiometricAccounts,
+  removeBiometricAccount,
+} from "../api/tokenStorage";
+import { BiometricAccountSheet } from "../components/auth/BiometricAccountSheet";
 
 export default function LoginScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { login, isLoading, clearError } = useAuthStore();
+  const { login, loginWithBiometrics, isLoading, clearError } = useAuthStore();
   const { showToast } = useToastStore();
 
   const [email, setEmail] = useState("");
@@ -47,6 +51,12 @@ export default function LoginScreen() {
   const [biometricType, setBiometricType] = useState<string>(
     "Face ID / Biometrics",
   );
+  const [replayKey, setReplayKey] = useState(0);
+  const [savedAccounts, setSavedAccounts] = useState<BiometricAccountMeta[]>(
+    [],
+  );
+  const [isAccountSheetVisible, setIsAccountSheetVisible] = useState(false);
+  const [biometricLoading, setBiometricLoading] = useState(false);
 
   const keyboard = useAnimatedKeyboard();
 
@@ -54,80 +64,137 @@ export default function LoginScreen() {
     transform: [{ translateY: -keyboard.height.value }],
   }));
 
-  // Check device biometric capabilities
-  useEffect(() => {
-    let isMounted = true;
-    (async () => {
-      try {
-        const hasHardware = await LocalAuthentication.hasHardwareAsync();
-        const isEnrolled = await LocalAuthentication.isEnrolledAsync();
-        if (hasHardware && isEnrolled && isMounted) {
-          setHasBiometrics(true);
-          const types =
-            await LocalAuthentication.supportedAuthenticationTypesAsync();
-          if (
-            types.includes(
-              LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION,
-            )
-          ) {
-            setBiometricType("Face ID");
-          } else if (
-            types.includes(LocalAuthentication.AuthenticationType.FINGERPRINT)
-          ) {
-            setBiometricType("Fingerprint");
+  // Replay Lottie & refresh biometric hardware/accounts whenever login gains focus
+  useFocusEffect(
+    useCallback(() => {
+      setReplayKey((prev) => prev + 1);
+      let isMounted = true;
+      (async () => {
+        try {
+          const [hasHardware, isEnrolled, accounts] = await Promise.all([
+            LocalAuthentication.hasHardwareAsync(),
+            LocalAuthentication.isEnrolledAsync(),
+            getBiometricAccounts(),
+          ]);
+          if (!isMounted) return;
+
+          setSavedAccounts(accounts);
+
+          if (hasHardware && isEnrolled) {
+            setHasBiometrics(true);
+            const types =
+              await LocalAuthentication.supportedAuthenticationTypesAsync();
+            if (!isMounted) return;
+            if (
+              types.includes(
+                LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION,
+              )
+            ) {
+              setBiometricType("Face ID");
+            } else if (
+              types.includes(LocalAuthentication.AuthenticationType.FINGERPRINT)
+            ) {
+              setBiometricType("Fingerprint");
+            }
+          } else {
+            setHasBiometrics(false);
           }
+        } catch {}
+      })();
+      return () => {
+        isMounted = false;
+      };
+    }, []),
+  );
+
+  const authenticateAndSignInAccount = async (
+    account: BiometricAccountMeta,
+  ) => {
+    if (biometricLoading || isLoading) return;
+    setBiometricLoading(true);
+    try {
+      const result = await LocalAuthentication.authenticateAsync({
+        promptMessage: `Sign in as ${account.fullName} with ${biometricType}`,
+        fallbackLabel: "Use Password",
+        cancelLabel: "Cancel",
+      });
+
+      if (!result.success) {
+        showToast("Biometric authentication cancelled", "info");
+        return;
+      }
+
+      const loginResult = await loginWithBiometrics(account.userId);
+      if (loginResult.ok) {
+        Haptics.notificationAsync(
+          Haptics.NotificationFeedbackType.Success,
+        ).catch(() => {});
+        showToast(`Signed in as ${loginResult.user.fullName}`, "success");
+        if (loginResult.user.mustChangePassword) {
+          router.replace("/change-password" as any);
+        } else {
+          router.replace("/(tabs)");
         }
-      } catch {}
-    })();
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+        return;
+      }
+
+      if (loginResult.reason === "expired") {
+        const remaining = await getBiometricAccounts();
+        setSavedAccounts(remaining);
+      }
+      showToast(loginResult.message, "warning");
+    } catch {
+      showToast("Biometric authentication cancelled", "info");
+    } finally {
+      setBiometricLoading(false);
+    }
+  };
 
   const handleBiometricAuth = async () => {
+    if (biometricLoading || isLoading) return;
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
 
-      const storedToken = await SecureStore.getItemAsync("access_token");
-      if (!storedToken) {
+      const accounts = await getBiometricAccounts();
+      setSavedAccounts(accounts);
+
+      if (accounts.length === 0) {
         showToast(
-          "Please sign in with password first to enable biometrics",
+          `Sign in with password once and enable ${biometricType} in Profile first`,
           "info",
         );
         return;
       }
 
-      const result = await LocalAuthentication.authenticateAsync({
-        promptMessage: `Sign in to Omni HR with ${biometricType}`,
-        fallbackLabel: "Use Password",
-        cancelLabel: "Cancel",
-      });
-
-      if (result.success) {
-        try {
-          const user = await authApi.getCurrentUser();
-          useAuthStore.setState({
-            user,
-            token: storedToken,
-            role: user.role,
-            isAuthenticated: true,
-          });
-          Haptics.notificationAsync(
-            Haptics.NotificationFeedbackType.Success,
-          ).catch(() => {});
-          showToast("Biometric verification verified", "success");
-          router.replace("/(tabs)");
-          return;
-        } catch {
-          showToast(
-            "Session expired. Please sign in with password.",
-            "warning",
-          );
-        }
+      if (accounts.length === 1) {
+        await authenticateAndSignInAccount(accounts[0]);
+        return;
       }
+
+      setIsAccountSheetVisible(true);
     } catch {
-      showToast("Biometric authentication cancelled", "info");
+      showToast("Biometric authentication unavailable", "info");
     }
+  };
+
+  const handleSelectBiometricAccount = (account: BiometricAccountMeta) => {
+    setIsAccountSheetVisible(false);
+    // Allow Modal close transition to settle before launching native biometric prompt
+    setTimeout(() => {
+      authenticateAndSignInAccount(account);
+    }, 260);
+  };
+
+  const handleRemoveBiometricAccount = async (
+    account: BiometricAccountMeta,
+  ) => {
+    await removeBiometricAccount(account.userId);
+    const updated = await getBiometricAccounts();
+    setSavedAccounts(updated);
+    if (updated.length === 0) {
+      setIsAccountSheetVisible(false);
+    }
+    showToast(`Removed ${account.email} from biometric sign-in`, "info");
   };
 
   const handleStandardLogin = async () => {
@@ -201,8 +268,8 @@ export default function LoginScreen() {
           </View>
 
           {/* Native Panoramic Lottie Stage: Always visible, never hidden */}
-          <View className="w-full items-center justify-center px-2 mb-2 flex-1">
-            <LoadingAnimation width="100%" />
+          <View className="w-full items-center justify-center px-2 mb-2 flex-1 min-h-[140px]">
+            <LoadingAnimation width="100%" replayKey={replayKey} />
           </View>
         </View>
       </TouchableWithoutFeedback>
@@ -322,15 +389,29 @@ export default function LoginScreen() {
         {hasBiometrics && (
           <TouchableOpacity
             onPress={handleBiometricAuth}
+            disabled={biometricLoading || isLoading}
             activeOpacity={0.8}
-            className="w-full py-3.5 rounded-2xl bg-slate-50 border border-slate-200 items-center justify-center flex-row gap-2 active:bg-slate-100"
+            className="w-full py-3.5 px-4 rounded-2xl bg-slate-50 border border-slate-200 items-center justify-center flex-row gap-2 active:bg-slate-100"
             accessibilityRole="button"
             accessibilityLabel={`Unlock with ${biometricType}`}
           >
-            <Fingerprint size={17} color={ThemeConfig.brand.primary} />
-            <Text className="text-xs font-bold text-content-primary">
-              Sign in with {biometricType}
-            </Text>
+            {biometricLoading ? (
+              <ActivityIndicator size="small" color={ThemeConfig.brand.primary} />
+            ) : (
+              <>
+                <Fingerprint size={17} color={ThemeConfig.brand.primary} />
+                <Text
+                  numberOfLines={1}
+                  className="text-xs font-bold text-content-primary shrink"
+                >
+                  {savedAccounts.length === 1
+                    ? `Sign in with ${biometricType} · ${savedAccounts[0].fullName.split(" ")[0]} (${savedAccounts[0].role})`
+                    : savedAccounts.length > 1
+                      ? `Sign in with ${biometricType} (${savedAccounts.length} accounts)`
+                      : `Sign in with ${biometricType}`}
+                </Text>
+              </>
+            )}
           </TouchableOpacity>
         )}
 
@@ -345,6 +426,15 @@ export default function LoginScreen() {
           </Text>
         </View>
       </Animated.View>
+
+      <BiometricAccountSheet
+        visible={isAccountSheetVisible}
+        accounts={savedAccounts}
+        biometricLabel={biometricType}
+        onClose={() => setIsAccountSheetVisible(false)}
+        onSelectAccount={handleSelectBiometricAccount}
+        onRemoveAccount={handleRemoveBiometricAccount}
+      />
     </View>
   );
 }

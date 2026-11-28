@@ -1,8 +1,26 @@
 import { create } from 'zustand';
-import * as SecureStore from 'expo-secure-store';
 import { UserDto, UserRole, LoginRequestDto } from '../types';
 import { authApi } from '../api/authApi';
-import { API_BASE_URL } from '../api/client';
+import { API_BASE_URL, setOnAuthExpired } from '../api/client';
+import { deregisterPushTokenAsync } from '../services/notifications';
+import {
+  clearSessionStorage,
+  getAccessToken,
+  getBiometricRefreshToken,
+  removeBiometricAccount,
+  rotateStoredBiometricToken,
+  saveUserProfile,
+  setSessionTokens,
+  syncBiometricRefreshToken,
+} from '../api/tokenStorage';
+
+export type BiometricLoginResult =
+  | { ok: true; user: UserDto }
+  | {
+      ok: false;
+      reason: 'not_configured' | 'expired' | 'network' | 'unknown';
+      message: string;
+    };
 
 interface AuthState {
   user: UserDto | null;
@@ -14,7 +32,9 @@ interface AuthState {
 
   initializeAuth: () => Promise<void>;
   login: (req: LoginRequestDto) => Promise<boolean>;
+  loginWithBiometrics: (userId: string) => Promise<BiometricLoginResult>;
   changePassword: (newPassword: string) => Promise<boolean>;
+  updateProfile: (data: { phone?: string; currentAddress?: string; avatarUrl?: string }) => Promise<boolean>;
   logout: () => Promise<void>;
   clearError: () => void;
 }
@@ -30,15 +50,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   initializeAuth: async () => {
     try {
       set({ isLoading: true });
-      const token = await SecureStore.getItemAsync('access_token');
+      const token = await getAccessToken();
 
       if (token) {
         // Pure Live Backend API: Validate session & fetch fresh profile
         try {
           const user = await authApi.getCurrentUser();
-          await SecureStore.setItemAsync('user_profile', JSON.stringify(user));
+          const latestToken = (await getAccessToken()) || token;
+          await saveUserProfile(user);
           set({
-            token,
+            token: latestToken,
             user,
             role: user.role,
             isAuthenticated: true,
@@ -46,10 +67,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           });
           return;
         } catch {
-          // Session expired or invalid token
-          await SecureStore.deleteItemAsync('access_token');
-          await SecureStore.deleteItemAsync('refresh_token');
-          await SecureStore.deleteItemAsync('user_profile');
+          // Session expired or invalid token: clear only active session tokens
+          await clearSessionStorage();
         }
       }
 
@@ -71,9 +90,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       set({ isLoading: true, error: null });
       const res = await authApi.login(req);
 
-      await SecureStore.setItemAsync('access_token', res.accessToken);
-      await SecureStore.setItemAsync('refresh_token', res.refreshToken);
-      await SecureStore.setItemAsync('user_profile', JSON.stringify(res.user));
+      await setSessionTokens(res.accessToken, res.refreshToken, res.user);
+      // Update this user's biometric token only if they already opted in
+      await syncBiometricRefreshToken(res.user, res.refreshToken);
 
       set({
         user: res.user,
@@ -102,6 +121,71 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
+  loginWithBiometrics: async (userId: string): Promise<BiometricLoginResult> => {
+    const bioRefreshToken = await getBiometricRefreshToken(userId);
+    if (!bioRefreshToken) {
+      return {
+        ok: false,
+        reason: 'not_configured',
+        message: 'Biometric login is not set up for this account yet.',
+      };
+    }
+
+    try {
+      set({ isLoading: true, error: null });
+      const refreshed = await authApi.refreshToken(bioRefreshToken);
+
+      await setSessionTokens(refreshed.accessToken, refreshed.refreshToken);
+      if (refreshed.refreshToken) {
+        await rotateStoredBiometricToken(userId, refreshed.refreshToken);
+      }
+
+      const user = await authApi.getCurrentUser();
+      await saveUserProfile(user);
+      if (refreshed.refreshToken) {
+        await syncBiometricRefreshToken(user, refreshed.refreshToken);
+      }
+
+      set({
+        user,
+        role: user.role,
+        token: refreshed.accessToken,
+        isAuthenticated: true,
+        isLoading: false,
+      });
+      return { ok: true, user };
+    } catch (err: any) {
+      const status = err?.response?.status;
+      await clearSessionStorage();
+      set({ isLoading: false });
+
+      if (status === 401 || status === 403) {
+        await removeBiometricAccount(userId);
+        return {
+          ok: false,
+          reason: 'expired',
+          message: 'Biometric session expired. Please sign in with your password.',
+        };
+      }
+
+      if (!err?.response) {
+        return {
+          ok: false,
+          reason: 'network',
+          message: `Cannot reach ${API_BASE_URL}. Check your connection and try again.`,
+        };
+      }
+
+      return {
+        ok: false,
+        reason: 'unknown',
+        message:
+          err?.response?.data?.message ||
+          'Biometric sign in failed. Please sign in with your password.',
+      };
+    }
+  },
+
   changePassword: async (newPassword: string) => {
     try {
       set({ isLoading: true, error: null });
@@ -113,7 +197,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           mustChangePassword: false,
         };
         delete updated.tempPassword;
-        await SecureStore.setItemAsync('user_profile', JSON.stringify(updated));
+        await saveUserProfile(updated);
         set({ user: updated, isLoading: false });
       } else {
         set({ isLoading: false });
@@ -131,14 +215,44 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
+  updateProfile: async (data) => {
+    try {
+      set({ isLoading: true, error: null });
+      const res = await authApi.updateMe(data);
+      const currentUser = get().user;
+      if (currentUser) {
+        const updated: UserDto = {
+          ...currentUser,
+          phone: res.profile.phone,
+          currentAddress: res.profile.currentAddress,
+          avatarUrl: res.profile.avatarUrl,
+        };
+        await saveUserProfile(updated);
+        set({ user: updated, isLoading: false });
+      } else {
+        set({ isLoading: false });
+      }
+      return true;
+    } catch (err: any) {
+      set({
+        isLoading: false,
+        error:
+          err?.response?.data?.message ||
+          err?.message ||
+          'Failed to update profile.',
+      });
+      return false;
+    }
+  },
+
   logout: async () => {
     try {
+      await deregisterPushTokenAsync();
       await authApi.logout();
-      await SecureStore.deleteItemAsync('access_token');
-      await SecureStore.deleteItemAsync('refresh_token');
-      await SecureStore.deleteItemAsync('user_profile');
     } catch {
-      // Ignore secure store cleanup errors
+      // Proceed with local sign-out even if the network logout call fails
+    } finally {
+      await clearSessionStorage();
     }
     set({
       user: null,
@@ -150,3 +264,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   clearError: () => set({ error: null }),
 }));
+
+setOnAuthExpired(() => {
+  useAuthStore.setState({
+    user: null,
+    token: null,
+    isAuthenticated: false,
+    role: 'Employee',
+  });
+});

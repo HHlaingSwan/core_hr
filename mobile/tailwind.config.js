@@ -10,6 +10,17 @@ module.exports = {
   presets: [require("nativewind/preset")],
   theme: {
     extend: {
+      fontFamily: {
+        sans: ["Inter_400Regular", "Pyidaungsu"],
+        "sans-medium": ["Inter_500Medium", "Pyidaungsu"],
+        "sans-semibold": ["Inter_600SemiBold", "Pyidaungsu-Bold"],
+        "sans-bold": ["Inter_700Bold", "Pyidaungsu-Bold"],
+        heading: ["PlusJakartaSans_600SemiBold", "Pyidaungsu-Bold"],
+        "heading-bold": ["PlusJakartaSans_700Bold", "Pyidaungsu-Bold"],
+        num: ["Inter_500Medium", "Inter_400Regular"],
+        pyidaungsu: ["Pyidaungsu"],
+        "pyidaungsu-bold": ["Pyidaungsu-Bold"],
+      },
       colors: {
         brand: {
           primary: Colors.brand.primary,

@@ -84,7 +84,10 @@ export default function AttendanceScreen() {
       ? `${Math.max(0, Math.round(((presentCount - lateCount) / presentCount) * 100))}%`
       : "100%";
 
-  // Merged unified list: Today is the first entry, followed by database history
+  // Merged unified list: Today is the first entry, followed by past database history (deduplicating today)
+  const todayStr = new Date().toISOString().split("T")[0];
+  const pastHistory = history.filter((item) => item.date !== todayStr);
+
   const allRecords = [
     {
       id: "today",
@@ -96,7 +99,7 @@ export default function AttendanceScreen() {
       isLate: isLate,
       isToday: true,
     },
-    ...history.map((item) => ({
+    ...pastHistory.map((item) => ({
       id: item.id,
       dateLabel: formatHistoryDate(item.date),
       checkIn: item.checkInTime || "--:--",
@@ -105,18 +108,26 @@ export default function AttendanceScreen() {
         item.status === "OnLeave"
           ? "Leave"
           : item.workHours
-            ? `${item.workHours}h`
-            : "--",
+            ? `${item.workHours}h${item.lateMinutes ? ` · ${item.lateMinutes}m late` : ""}`
+            : item.lateMinutes
+              ? `${item.lateMinutes}m late`
+              : "--",
       status:
         item.status === "OnLeave"
           ? "On Leave"
           : item.status === "HalfDay"
             ? "Half Day"
-            : item.status === "Late" || item.isLateCheckIn
-              ? "Late"
-              : item.status === "Remote"
-                ? "Remote"
-                : "Present",
+            : item.status === "Absent"
+              ? "Absent"
+              : item.status === "Late" || item.isLateCheckIn
+                ? "Late"
+                : item.status === "Remote"
+                  ? item.approvalStatus === "pending"
+                    ? "Outsite (Pending)"
+                    : item.approvalStatus === "rejected"
+                      ? "Outsite (Rejected)"
+                      : "Outsite"
+                  : "Present",
       isLate: item.status === "Late" || item.isLateCheckIn,
       isToday: false,
     })),

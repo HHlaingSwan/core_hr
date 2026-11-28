@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect } from "react";
 import {
   Modal,
   View,
@@ -7,7 +7,6 @@ import {
   TouchableWithoutFeedback,
   StyleSheet,
 } from "react-native";
-import LottieView from "lottie-react-native";
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -15,46 +14,43 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import * as Haptics from "expo-haptics";
-import { CheckCircle2, Clock, MapPin } from "lucide-react-native";
+import { Check, Clock, MapPin } from "lucide-react-native";
 import { useAttendanceStore } from "../../stores";
+import { LoadingAnimation } from "../common/LoadingAnimation";
 
 const PUNCH_SUCCESS_SOURCE = require("../../../assets/animations/punch-in-out-success.lottie");
 
 export function PunchSuccessModal() {
   const { punchSuccess, dismissPunchSuccess } = useAttendanceStore();
-  const animationRef = useRef<LottieView>(null);
 
   const scale = useSharedValue(0.85);
   const opacity = useSharedValue(0);
 
   // Unconditionally declared at the top level to strictly follow React Rules of Hooks
   const animatedModalStyle = useAnimatedStyle(() => ({
-    opacity: opacity.value,
-    transform: [{ scale: scale.value }],
+    opacity: opacity.get(),
+    transform: [{ scale: scale.get() }],
   }));
 
   useEffect(() => {
     if (punchSuccess) {
-      // Success haptic notification
       try {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
-          () => {}
-        );
+        Haptics.notificationAsync(
+          Haptics.NotificationFeedbackType.Success,
+        ).catch(() => {});
       } catch {}
 
-      // Spring entrance
-      scale.value = withSpring(1, { damping: 14, stiffness: 200 });
-      opacity.value = withTiming(1, { duration: 180 });
+      scale.set(withSpring(1, { damping: 14, stiffness: 200 }));
+      opacity.set(withTiming(1, { duration: 180 }));
 
-      // Auto dismiss after 2.4s
       const timer = setTimeout(() => {
         dismissPunchSuccess();
-      }, 2400);
+      }, 2800);
 
       return () => clearTimeout(timer);
     } else {
-      scale.value = 0.85;
-      opacity.value = 0;
+      scale.set(0.85);
+      opacity.set(0);
     }
   }, [punchSuccess, dismissPunchSuccess, scale, opacity]);
 
@@ -71,6 +67,7 @@ export function PunchSuccessModal() {
       visible={!!punchSuccess}
       transparent
       animationType="none"
+      statusBarTranslucent
       onRequestClose={dismissPunchSuccess}
     >
       <TouchableWithoutFeedback onPress={dismissPunchSuccess}>
@@ -79,13 +76,28 @@ export function PunchSuccessModal() {
             <Animated.View style={[styles.modalCard, animatedModalStyle]}>
               {/* 1. LOTTIE CELEBRATION ANIMATION */}
               <View style={styles.animationContainer}>
-                <LottieView
-                  ref={animationRef}
+                <View
+                  style={[
+                    styles.checkHalo,
+                    { backgroundColor: isCheckIn ? "#ECFDF5" : "#EEF2FF" },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.checkCircle,
+                      { backgroundColor: isCheckIn ? "#059669" : "#1F3FBF" },
+                    ]}
+                  >
+                    <Check size={28} color="#FFFFFF" strokeWidth={3} />
+                  </View>
+                </View>
+
+                <LoadingAnimation
                   source={PUNCH_SUCCESS_SOURCE}
-                  autoPlay
-                  loop={false}
-                  resizeMode="contain"
-                  style={styles.lottie}
+                  size={150}
+                  aspectRatio={1}
+                  loop={true}
+                  style={styles.lottieOverlay}
                 />
               </View>
 
@@ -134,7 +146,7 @@ export function PunchSuccessModal() {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: "rgba(15, 23, 42, 0.65)", // Slate 900 blur backdrop
+    backgroundColor: "rgba(15, 23, 42, 0.65)",
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 24,
@@ -156,14 +168,30 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   animationContainer: {
-    width: 140,
-    height: 140,
+    width: 150,
+    height: 150,
+    alignItems: "center",
+    justifyContent: "center",
+    position: "relative",
+  },
+  checkHalo: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
     alignItems: "center",
     justifyContent: "center",
   },
-  lottie: {
-    width: "100%",
-    height: "100%",
+  checkCircle: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  lottieOverlay: {
+    position: "absolute",
+    top: 0,
+    left: 0,
   },
   textContainer: {
     alignItems: "center",

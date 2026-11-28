@@ -290,6 +290,11 @@ export function LeaveReviewSheet({
               <Text className="text-base font-bold text-content-primary mt-0.5">
                 {leave?.startDate} – {leave?.endDate}
               </Text>
+              {leave?.remainingBalance !== undefined && leave?.remainingBalance !== null && (
+                <Text className="text-xs font-semibold text-brand-primary mt-0.5">
+                  Remaining Balance: {leave.remainingBalance} days
+                </Text>
+              )}
               <Text className="text-xs text-content-secondary leading-5 mt-1 italic">
                 &quot;{leave?.reason}&quot;
               </Text>

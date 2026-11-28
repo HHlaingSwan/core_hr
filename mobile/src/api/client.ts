@@ -1,7 +1,16 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from "axios";
-import * as SecureStore from "expo-secure-store";
 import Constants from "expo-constants";
 import { Platform } from "react-native";
+import {
+  clearSessionStorage,
+  getAccessToken,
+  getBiometricRefreshToken,
+  getRefreshToken,
+  getStoredUserProfile,
+  removeBiometricAccount,
+  setSessionTokens,
+  syncBiometricRefreshToken,
+} from "./tokenStorage";
 
 // Smart resolution for the Fastify Node.js Web API URL
 export function resolveApiBaseUrl(): string {
@@ -32,6 +41,73 @@ export function resolveApiBaseUrl(): string {
 
 export const API_BASE_URL = resolveApiBaseUrl();
 
+let onAuthExpiredCallback: (() => void) | null = null;
+let refreshPromise: Promise<string | null> | null = null;
+
+/**
+ * Registers a callback invoked when both access and refresh tokens expire
+ * so the auth store can return the user cleanly to the login gate.
+ */
+export function setOnAuthExpired(callback: () => void): void {
+  onAuthExpiredCallback = callback;
+}
+
+/**
+ * Deduplicates concurrent 401 refresh calls so server-side refresh token
+ * rotation never races across simultaneous requests.
+ */
+async function refreshAccessToken(): Promise<string | null> {
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      let hadRefreshToken = false;
+      let attemptedRefreshToken: string | null = null;
+      try {
+        attemptedRefreshToken = await getRefreshToken();
+        if (!attemptedRefreshToken) return null;
+        hadRefreshToken = true;
+
+        const baseUrl = resolveApiBaseUrl();
+        const res = await axios.post(`${baseUrl}/auth/refresh-token`, {
+          refreshToken: attemptedRefreshToken,
+        });
+
+        const accessToken: string | undefined = res.data?.accessToken;
+        const newRefreshToken: string | undefined = res.data?.refreshToken;
+        if (!accessToken) return null;
+
+        await setSessionTokens(accessToken, newRefreshToken);
+
+        if (newRefreshToken) {
+          const currentProfile = await getStoredUserProfile();
+          if (currentProfile) {
+            await syncBiometricRefreshToken(currentProfile, newRefreshToken);
+          }
+        }
+        return accessToken;
+      } catch (err) {
+        const status = (err as AxiosError)?.response?.status;
+        if (status === 401 || status === 403) {
+          const currentProfile = await getStoredUserProfile();
+          if (currentProfile && attemptedRefreshToken) {
+            const bioToken = await getBiometricRefreshToken(currentProfile.id);
+            if (bioToken === attemptedRefreshToken) {
+              await removeBiometricAccount(currentProfile.id);
+            }
+          }
+        }
+        await clearSessionStorage();
+        if (hadRefreshToken) {
+          onAuthExpiredCallback?.();
+        }
+        return null;
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+  }
+  return refreshPromise;
+}
+
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
   timeout: 15000,
@@ -50,15 +126,13 @@ apiClient.interceptors.request.use(
     config.baseURL = currentBase;
 
     try {
-      const token = await SecureStore.getItemAsync("access_token");
+      const token = await getAccessToken();
       if (token && config.headers) {
         config.headers.Authorization = `Bearer ${token}`;
       }
     } catch {
       // Ignore secure store read failure on non-device / web
     }
-
-    const fullUrl = `${config.baseURL || ""}${config.url || ""}`;
 
     return config;
   },
@@ -68,44 +142,46 @@ apiClient.interceptors.request.use(
   },
 );
 
-// Interceptor to handle responses and detailed logging
+// Interceptor to handle responses, silent single-flight token refresh, and detailed logging
 apiClient.interceptors.response.use(
   (response) => {
     return response;
   },
   async (error: AxiosError) => {
-    const fullUrl = `${error.config?.baseURL || ""}${error.config?.url || ""}`;
+    const originalRequest = error.config as
+      | (InternalAxiosRequestConfig & { _retry?: boolean })
+      | undefined;
+
+    const requestUrl = originalRequest?.url || "";
+    const isAuthEndpoint =
+      requestUrl.includes("/auth/login") ||
+      requestUrl.includes("/auth/refresh-token") ||
+      requestUrl.includes("/auth/refresh");
+
+    if (
+      error.response?.status === 401 &&
+      originalRequest &&
+      !originalRequest._retry &&
+      !isAuthEndpoint
+    ) {
+      originalRequest._retry = true;
+      const newAccessToken = await refreshAccessToken();
+
+      if (newAccessToken) {
+        if (originalRequest.headers) {
+          originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
+        }
+        return apiClient(originalRequest);
+      }
+    }
+
+    const fullUrl = `${originalRequest?.baseURL || ""}${requestUrl}`;
     console.log(`[API Error] ❌ ${error.message} on ${fullUrl}`, {
       code: error.code,
       status: error.response?.status,
       data: error.response?.data,
     });
 
-    const originalRequest = error.config as InternalAxiosRequestConfig & {
-      _retry?: boolean;
-    };
-
-    if (error.response?.status === 401 && !originalRequest._retry) {
-      originalRequest._retry = true;
-      try {
-        const refreshToken = await SecureStore.getItemAsync("refresh_token");
-        if (refreshToken) {
-          const res = await axios.post(`${API_BASE_URL}/auth/refresh-token`, {
-            refreshToken,
-          });
-          const accessToken = res.data.accessToken;
-          await SecureStore.setItemAsync("access_token", accessToken);
-
-          if (originalRequest.headers) {
-            originalRequest.headers.Authorization = `Bearer ${accessToken}`;
-          }
-          return apiClient(originalRequest);
-        }
-      } catch (refreshError) {
-        await SecureStore.deleteItemAsync("access_token");
-        await SecureStore.deleteItemAsync("refresh_token");
-      }
-    }
     return Promise.reject(error);
   },
 );

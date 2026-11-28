@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from "react";
-import { View, Text, Pressable, TextInput, Image, RefreshControl } from "react-native";
+import React, { useState, useEffect, useMemo } from "react";
+import { View, Text, Pressable, TextInput, Image, RefreshControl, ScrollView } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Animated, {
   useSharedValue,
@@ -27,7 +27,7 @@ import { LeaveReviewSheet } from "../../components/team/LeaveReviewSheet";
 import { ColleagueProfileSheet } from "../../components/team/ColleagueProfileSheet";
 
 export default function TeamScreen() {
-  const { role } = useAuthStore();
+  const { role, isAuthenticated, user } = useAuthStore();
   const { showToast } = useToastStore();
   const isManager = role === "Manager";
 
@@ -40,14 +40,23 @@ export default function TeamScreen() {
   } = useEmployeeStore();
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [selectedDepartment, setSelectedDepartment] = useState<string>("All");
+  const [selectedBranch, setSelectedBranch] = useState<string>("All");
   const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
+    if (!isAuthenticated || user?.mustChangePassword) return;
     fetchDirectory();
     if (isManager) {
       fetchPendingApprovals();
     }
-  }, [isManager, fetchPendingApprovals, fetchDirectory]);
+  }, [
+    isAuthenticated,
+    user?.mustChangePassword,
+    isManager,
+    fetchPendingApprovals,
+    fetchDirectory,
+  ]);
 
   // Selected leave request for Bottom Sheet modal review (manager only)
   const [activeReviewLeave, setActiveReviewLeave] = useState<JuniorLeave | null>(
@@ -80,30 +89,54 @@ export default function TeamScreen() {
     fetchDirectory(text);
   };
 
+  const departments = useMemo(() => {
+    const set = new Set<string>();
+    teamRoster.forEach((m) => {
+      if (m.department) set.add(m.department);
+    });
+    return ["All", ...Array.from(set).sort()];
+  }, [teamRoster]);
+
+  const branches = useMemo(() => {
+    const set = new Set<string>();
+    teamRoster.forEach((m) => {
+      if (m.branchName) set.add(m.branchName);
+    });
+    return ["All", ...Array.from(set).sort()];
+  }, [teamRoster]);
+
   // Filter live database roster
   const filteredTeam = teamRoster.filter((member) => {
+    if (selectedDepartment !== "All" && member.department !== selectedDepartment) {
+      return false;
+    }
+    if (selectedBranch !== "All" && member.branchName !== selectedBranch) {
+      return false;
+    }
     const q = searchQuery.toLowerCase().trim();
     if (!q) return true;
     return (
       member.name.toLowerCase().includes(q) ||
       member.role.toLowerCase().includes(q) ||
-      member.department.toLowerCase().includes(q)
+      member.department.toLowerCase().includes(q) ||
+      (member.email?.toLowerCase().includes(q) ?? false) ||
+      (member.phone?.toLowerCase().includes(q) ?? false)
     );
   });
 
   // Tap handler: progressive disclosure via bottom sheet on demand
   const handleMemberPress = (member: TeamMemberPresence) => {
-    if (!isManager) return;
+    if (isManager) {
+      const activeLeave = juniorLeaves.find(
+        (jl) => jl.name.toLowerCase() === member.name.toLowerCase(),
+      );
 
-    const activeLeave = juniorLeaves.find(
-      (jl) => jl.name.toLowerCase() === member.name.toLowerCase(),
-    );
-
-    if (activeLeave?.status === "Pending") {
-      setActiveReviewLeave(activeLeave);
-    } else {
-      setViewingProfileMember(member);
+      if (activeLeave?.status === "Pending") {
+        setActiveReviewLeave(activeLeave);
+        return;
+      }
     }
+    setViewingProfileMember(member);
   };
 
   const handleApprove = async (id: string) => {
@@ -187,6 +220,73 @@ export default function TeamScreen() {
             </Pressable>
           )}
         </View>
+
+        {/* Department & Branch Filter Chips */}
+        {(departments.length > 1 || branches.length > 1) && (
+          <View className="gap-2">
+            {departments.length > 1 && (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 8 }}
+              >
+                {departments.map((dept) => {
+                  const active = selectedDepartment === dept;
+                  return (
+                    <Pressable
+                      key={`dept-${dept}`}
+                      onPress={() => setSelectedDepartment(dept)}
+                      className={`px-3 py-1.5 rounded-full border ${
+                        active
+                          ? "bg-brand-primary border-brand-primary"
+                          : "bg-white border-[#E2E5E9]"
+                      }`}
+                    >
+                      <Text
+                        className={`text-xs font-semibold ${
+                          active ? "text-white" : "text-[#475569]"
+                        }`}
+                      >
+                        {dept === "All" ? "All Depts" : dept}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            )}
+
+            {branches.length > 1 && (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 8 }}
+              >
+                {branches.map((br) => {
+                  const active = selectedBranch === br;
+                  return (
+                    <Pressable
+                      key={`branch-${br}`}
+                      onPress={() => setSelectedBranch(br)}
+                      className={`px-3 py-1.5 rounded-full border ${
+                        active
+                          ? "bg-slate-800 border-slate-800"
+                          : "bg-white border-[#E2E5E9]"
+                      }`}
+                    >
+                      <Text
+                        className={`text-xs font-semibold ${
+                          active ? "text-white" : "text-[#475569]"
+                        }`}
+                      >
+                        {br === "All" ? "All Branches" : br}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            )}
+          </View>
+        )}
 
         {/* SINGLE UNIFIED TEAM ROSTER CONTAINER */}
         {isRosterLoading && teamRoster.length === 0 ? (
@@ -287,8 +387,16 @@ export default function TeamScreen() {
                       numberOfLines={1}
                       className="text-xs text-[#475569] font-medium mt-0.5"
                     >
-                      {member.role}
+                      {member.role} · {member.department}
                     </Text>
+                    {(member.email || member.phone) && (
+                      <Text
+                        numberOfLines={1}
+                        className="text-[11px] text-[#64748B] mt-0.5"
+                      >
+                        {[member.phone, member.email].filter(Boolean).join(" · ")}
+                      </Text>
+                    )}
                   </View>
                 </View>
 
@@ -338,10 +446,8 @@ export default function TeamScreen() {
                   )}
                 </View>
 
-                {/* Manager Navigation Chevron */}
-                {isManager && (
-                  <ChevronRight size={14} color="#94A3B8" />
-                )}
+                {/* Navigation Chevron */}
+                <ChevronRight size={14} color="#94A3B8" />
               </View>
             );
 
@@ -352,20 +458,16 @@ export default function TeamScreen() {
                   index > 0 ? "border-t border-[#EEF2F6]" : ""
                 } gap-1.5`}
               >
-                {/* Manager: Tap row to open details sheet; Staff: Static View */}
-                {isManager ? (
-                  <Pressable
-                    onPress={() => handleMemberPress(member)}
-                    hitSlop={6}
-                    style={({ pressed }) => ({
-                      opacity: pressed ? 0.75 : 1,
-                    })}
-                  >
-                    {rowContent}
-                  </Pressable>
-                ) : (
-                  <View>{rowContent}</View>
-                )}
+                {/* Tap row to open details sheet */}
+                <Pressable
+                  onPress={() => handleMemberPress(member)}
+                  hitSlop={6}
+                  style={({ pressed }) => ({
+                    opacity: pressed ? 0.75 : 1,
+                  })}
+                >
+                  {rowContent}
+                </Pressable>
 
                 {/* Logged Receipt if already decided (Manager only) */}
                 {isManager && activeLeave && activeLeave.status !== "Pending" && (
@@ -410,7 +512,7 @@ export default function TeamScreen() {
 
       {/* 4. COLLEAGUE QUICK PROFILE SHEET */}
       <ColleagueProfileSheet
-        visible={!!viewingProfileMember && isManager}
+        visible={!!viewingProfileMember}
         member={viewingProfileMember}
         onClose={() => setViewingProfileMember(null)}
       />

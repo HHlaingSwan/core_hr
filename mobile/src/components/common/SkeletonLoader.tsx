@@ -200,6 +200,53 @@ export function InboxSkeleton() {
   );
 }
 
+// 5. Leave Request Detail Sheet Skeleton
+export function LeaveDetailSkeleton() {
+  return (
+    <View style={styles.gapContainer}>
+      {/* Hero Request Summary Card Skeleton */}
+      <View style={styles.cardContainer}>
+        <View style={styles.rowBetween}>
+          <View style={styles.flexDetails}>
+            <SkeletonBox width={140} height={20} borderRadius={6} />
+            <SkeletonBox width={90} height={12} borderRadius={4} style={{ marginTop: 6 }} />
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <SkeletonBox width={8} height={8} borderRadius={4} />
+            <SkeletonBox width={70} height={12} borderRadius={4} />
+          </View>
+        </View>
+
+        <View style={[styles.summaryStrip, { marginTop: 14, padding: 12, borderRadius: 12 }]}>
+          <SkeletonBox width={150} height={12} borderRadius={4} />
+          <SkeletonBox width={65} height={12} borderRadius={4} />
+        </View>
+      </View>
+
+      {/* Approval Journey Timeline Card Skeleton */}
+      <View style={styles.cardContainer}>
+        <SkeletonBox width={140} height={11} borderRadius={4} style={{ marginBottom: 12 }} />
+        {[1, 2, 3].map((step, idx) => (
+          <View key={step} style={[styles.teamRow, { paddingVertical: 8, gap: 12 }]}>
+            <SkeletonBox width={16} height={16} borderRadius={8} />
+            <View style={styles.flexDetails}>
+              <SkeletonBox width={idx === 0 ? "50%" : idx === 1 ? "60%" : "55%"} height={13} borderRadius={5} />
+              <SkeletonBox width={idx === 0 ? "70%" : "85%"} height={11} borderRadius={4} style={{ marginTop: 2 }} />
+            </View>
+          </View>
+        ))}
+      </View>
+
+      {/* Reason Card Skeleton */}
+      <View style={styles.cardContainer}>
+        <SkeletonBox width={110} height={11} borderRadius={4} style={{ marginBottom: 8 }} />
+        <SkeletonBox width="90%" height={12} borderRadius={4} />
+        <SkeletonBox width="60%" height={12} borderRadius={4} style={{ marginTop: 4 }} />
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   skeletonBox: {
     backgroundColor: "#E2E8F0", // Slate 200

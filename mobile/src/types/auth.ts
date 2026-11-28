@@ -28,10 +28,28 @@ export interface UserDto {
   tempPassword?: string;
   organizationId?: string;
   joinDate: string;
+  probationEndDate?: string;
   reportingManagerName?: string;
   workLocation?: string;
   workSchedule?: string;
   employmentType?: string;
+  employmentStatus?: string;
+  nrcNumber?: string;
+  ssbNumber?: string;
+  dateOfBirth?: string;
+  gender?: string;
+  maritalStatus?: string;
+  personalEmail?: string;
+  currentAddress?: string;
+  emergencyContactName?: string;
+  emergencyContactRelationship?: string;
+  emergencyContactPhone?: string;
+  bankName?: string;
+  bankAccountHolderName?: string;
+  bankAccountNumber?: string;
+  baseSalary?: string;
+  allowances?: string;
+  allowanceBreakdown?: { transport?: number; meal?: number; other?: number };
   emergencyContact?: UserEmergencyContact;
   payrollInfo?: UserPayrollInfo;
 }

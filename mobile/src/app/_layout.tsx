@@ -4,6 +4,17 @@ import { Stack, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { useFonts } from "expo-font";
+import {
+  PlusJakartaSans_600SemiBold,
+  PlusJakartaSans_700Bold,
+} from "@expo-google-fonts/plus-jakarta-sans";
+import {
+  Inter_400Regular,
+  Inter_500Medium,
+  Inter_600SemiBold,
+  Inter_700Bold,
+} from "@expo-google-fonts/inter";
 import { ToastNotification } from "../components/common/ToastNotification";
 import { AppSplashScreen } from "../components/common/AppSplashScreen";
 import { useAuthStore } from "../stores";
@@ -18,6 +29,16 @@ function AuthNavigation() {
   const router = useRouter();
   const [isReady, setIsReady] = useState(false);
   const [splashFinished, setSplashFinished] = useState(false);
+  const [fontsLoaded] = useFonts({
+    PlusJakartaSans_600SemiBold,
+    PlusJakartaSans_700Bold,
+    Inter_400Regular,
+    Inter_500Medium,
+    Inter_600SemiBold,
+    Inter_700Bold,
+    Pyidaungsu: require("../../assets/fonts/Pyidaungsu-2.5.3_Regular.ttf"),
+    "Pyidaungsu-Bold": require("../../assets/fonts/Pyidaungsu-2.5.3_Bold.ttf"),
+  });
 
   useEffect(() => {
     let isMounted = true;
@@ -108,7 +129,7 @@ function AuthNavigation() {
 
       {!splashFinished && (
         <AppSplashScreen
-          isReady={isReady}
+          isReady={isReady && fontsLoaded}
           onAnimationFinished={() => setSplashFinished(true)}
         />
       )}

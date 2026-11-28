@@ -1,9 +1,10 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
-import { eq, and, or, inArray, sql } from "drizzle-orm";
+import { eq, and, or, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "../../db/index";
-import { roles, rolePermissions, permissions } from "../../db/schema/permissions";
+import { roles, rolePermissions, permissions, moduleAccessRules } from "../../db/schema/permissions";
 import { users } from "../../db/schema/users";
-import { authenticate, authorize } from "../../middleware/auth";
+import { authenticate, authorizeRoleOrPermission } from "../../middleware/auth";
+import { cacheService } from "../../services/cache.service";
 
 export const DEFAULT_PERMISSIONS = [
   // Employees module
@@ -16,11 +17,13 @@ export const DEFAULT_PERMISSIONS = [
   { code: "attendance:punch", name: "Clock In/Out", description: "Record daily punches via geofenced mobile app or kiosk", module: "attendance" },
   { code: "attendance:manage", name: "Regularize Attendance", description: "Submit attendance regularization and correction requests", module: "attendance" },
   { code: "attendance:approve", name: "Approve Attendance", description: "Review and approve subordinate regularization requests", module: "attendance" },
+  { code: "shifts:manage", name: "Manage Shifts & Coverage", description: "Configure department shifts and substitute coverage rules", module: "attendance" },
   
   // Leaves module
   { code: "leaves:view", name: "View Leaves", description: "View personal and team leave quotas and histories", module: "leaves" },
   { code: "leaves:apply", name: "Apply Leave", description: "Submit leave applications and upload doctor certificates", module: "leaves" },
   { code: "leaves:approve", name: "Approve Leaves", description: "Review, approve, or reject team leave applications", module: "leaves" },
+  { code: "leaves:override", name: "HR Leave Override", description: "Execute company-wide leave verification and emergency overrides", module: "leaves" },
   
   // Payroll module
   { code: "payroll:view", name: "View Payslips", description: "View personal payslips and tax deduction summaries", module: "payroll" },
@@ -38,6 +41,10 @@ export const DEFAULT_PERMISSIONS = [
   // Announcements module
   { code: "announcements:view", name: "View Announcements", description: "Read published directives and acknowledgment notices", module: "announcements" },
   { code: "announcements:manage", name: "Publish Announcements", description: "Compose and broadcast organizational directives", module: "announcements" },
+
+  // Reports & Audit module
+  { code: "reports:view", name: "View Reports & Analytics", description: "Access workforce analytics, leave utilization, and payroll summaries", module: "reports" },
+  { code: "audit:view", name: "View Audit Logs", description: "Inspect immutable approval and operational compliance audit trails", module: "audit" },
 
   // Notifications module
   { code: "notifications:send", name: "Send Push Notifications", description: "Compose and broadcast push notifications to employees and coworkers", module: "notifications" },
@@ -71,6 +78,8 @@ export const DEFAULT_SYSTEM_ROLES: SystemRoleDefinition[] = [
       "roles:view",
       "announcements:view",
       "announcements:manage",
+      "reports:view",
+      "audit:view",
     ],
   },
   {
@@ -79,18 +88,23 @@ export const DEFAULT_SYSTEM_ROLES: SystemRoleDefinition[] = [
     description: "Executive operational leadership, cross-department management, and high-level approvals",
     permissions: [
       "employees:view",
+      "employees:manage",
       "employees:salary:view",
       "attendance:view",
       "attendance:approve",
+      "shifts:manage",
       "leaves:view",
       "leaves:apply",
       "leaves:approve",
+      "leaves:override",
       "payroll:view",
       "claims:view",
       "claims:submit",
       "claims:approve",
       "announcements:view",
       "announcements:manage",
+      "reports:view",
+      "audit:view",
     ],
   },
   {
@@ -103,11 +117,14 @@ export const DEFAULT_SYSTEM_ROLES: SystemRoleDefinition[] = [
       "attendance:view",
       "attendance:manage",
       "attendance:approve",
+      "shifts:manage",
       "leaves:view",
       "roles:view",
       "roles:manage",
       "announcements:view",
       "announcements:manage",
+      "reports:view",
+      "audit:view",
     ],
   },
   {
@@ -121,10 +138,17 @@ export const DEFAULT_SYSTEM_ROLES: SystemRoleDefinition[] = [
       "attendance:view",
       "attendance:manage",
       "attendance:approve",
+      "shifts:manage",
       "leaves:view",
       "leaves:approve",
+      "leaves:override",
+      "payroll:view",
+      "payroll:process",
+      "claims:view",
       "announcements:view",
       "announcements:manage",
+      "reports:view",
+      "audit:view",
     ],
   },
   {
@@ -134,10 +158,13 @@ export const DEFAULT_SYSTEM_ROLES: SystemRoleDefinition[] = [
     permissions: [
       "employees:view",
       "employees:salary:view",
+      "attendance:view",
+      "leaves:view",
       "payroll:view",
       "payroll:process",
       "claims:view",
       "claims:approve",
+      "reports:view",
     ],
   },
   {
@@ -149,6 +176,7 @@ export const DEFAULT_SYSTEM_ROLES: SystemRoleDefinition[] = [
       "attendance:punch",
       "attendance:view",
       "attendance:approve",
+      "shifts:manage",
       "leaves:view",
       "leaves:apply",
       "leaves:approve",
@@ -157,6 +185,8 @@ export const DEFAULT_SYSTEM_ROLES: SystemRoleDefinition[] = [
       "claims:submit",
       "claims:approve",
       "announcements:view",
+      "reports:view",
+      "audit:view",
     ],
   },
   {
@@ -249,6 +279,39 @@ export async function seedOrgDefaultRoles(orgId: string, executor: any = db): Pr
   return createdRolesMap;
 }
 
+export interface ModuleAccessRuleDefinition {
+  moduleKey: string;
+  mode: "platform" | "baseline" | "gated" | "disabled";
+  requiredPermissions: string[];
+  matchMode: "any" | "all";
+  fallbackRoles: string[];
+}
+
+export const DEFAULT_MODULE_ACCESS_RULES: ModuleAccessRuleDefinition[] = [
+  { moduleKey: "platformOrgs", mode: "platform", requiredPermissions: [], matchMode: "any", fallbackRoles: ["superadmin"] },
+  { moduleKey: "dashboard", mode: "baseline", requiredPermissions: [], matchMode: "any", fallbackRoles: ["manager", "hr", "payroll", "admin", "director", "c_level"] },
+  { moduleKey: "calendar", mode: "baseline", requiredPermissions: [], matchMode: "any", fallbackRoles: ["manager", "hr", "payroll", "admin", "director", "c_level"] },
+  { moduleKey: "myRequests", mode: "baseline", requiredPermissions: [], matchMode: "any", fallbackRoles: ["manager", "hr", "payroll", "admin", "director", "c_level"] },
+  { moduleKey: "organization", mode: "baseline", requiredPermissions: [], matchMode: "any", fallbackRoles: ["manager", "hr", "payroll", "admin", "director", "c_level"] },
+  { moduleKey: "policies", mode: "baseline", requiredPermissions: [], matchMode: "any", fallbackRoles: ["manager", "hr", "payroll", "admin", "director", "c_level"] },
+  { moduleKey: "settings", mode: "baseline", requiredPermissions: [], matchMode: "any", fallbackRoles: ["manager", "hr", "payroll", "admin", "director", "c_level"] },
+  { moduleKey: "users", mode: "gated", requiredPermissions: ["employees:view", "employees:manage"], matchMode: "any", fallbackRoles: ["manager", "hr", "payroll", "admin", "director", "c_level"] },
+  { moduleKey: "onboarding", mode: "gated", requiredPermissions: ["employees:manage"], matchMode: "any", fallbackRoles: ["hr", "admin", "c_level"] },
+  { moduleKey: "approvals", mode: "gated", requiredPermissions: ["leaves:approve", "attendance:approve", "claims:approve", "leaves:override"], matchMode: "any", fallbackRoles: ["manager", "hr", "admin", "c_level"] },
+  { moduleKey: "hrQueue", mode: "gated", requiredPermissions: ["leaves:override", "employees:manage"], matchMode: "any", fallbackRoles: ["hr", "admin"] },
+  { moduleKey: "substitutes", mode: "gated", requiredPermissions: ["shifts:manage", "attendance:approve", "leaves:approve"], matchMode: "any", fallbackRoles: ["manager", "hr", "admin", "c_level"] },
+  { moduleKey: "claims", mode: "gated", requiredPermissions: ["claims:view", "claims:submit", "claims:approve"], matchMode: "any", fallbackRoles: ["manager", "hr", "payroll", "admin", "director", "c_level"] },
+  { moduleKey: "payroll", mode: "gated", requiredPermissions: ["payroll:view", "payroll:process", "employees:salary:view"], matchMode: "any", fallbackRoles: ["hr", "payroll", "admin", "director", "c_level"] },
+  { moduleKey: "payrollQueue", mode: "gated", requiredPermissions: ["payroll:process"], matchMode: "any", fallbackRoles: ["payroll", "admin"] },
+  { moduleKey: "reports", mode: "gated", requiredPermissions: ["reports:view", "leaves:approve", "claims:approve", "payroll:process"], matchMode: "any", fallbackRoles: ["manager", "hr", "payroll", "admin", "director", "c_level"] },
+  { moduleKey: "alerts", mode: "gated", requiredPermissions: ["announcements:view", "announcements:manage", "notifications:send"], matchMode: "any", fallbackRoles: ["manager", "hr", "admin", "director", "c_level"] },
+  { moduleKey: "audit", mode: "gated", requiredPermissions: ["audit:view", "leaves:approve", "leaves:override"], matchMode: "any", fallbackRoles: ["superadmin", "manager", "hr", "admin", "director", "c_level"] },
+  { moduleKey: "roles", mode: "gated", requiredPermissions: ["roles:view", "roles:manage"], matchMode: "any", fallbackRoles: ["admin"] },
+];
+
+const BUILT_IN_PERMISSION_CODES = new Set(DEFAULT_PERMISSIONS.map((p) => p.code));
+const VALID_MODULE_KEYS = new Set(DEFAULT_MODULE_ACCESS_RULES.map((r) => r.moduleKey));
+
 export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   // Ensure default system permissions exist
   const ensureDefaultPermissions = async () => {
@@ -264,8 +327,13 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       .from(permissions)
       .orderBy(permissions.module, permissions.code);
 
-    const grouped: Record<string, typeof allPerms> = {};
-    for (const p of allPerms) {
+    const enriched = allPerms.map((p) => ({
+      ...p,
+      isSystem: BUILT_IN_PERMISSION_CODES.has(p.code),
+    }));
+
+    const grouped: Record<string, typeof enriched> = {};
+    for (const p of enriched) {
       if (!grouped[p.module]) {
         grouped[p.module] = [];
       }
@@ -273,8 +341,8 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
     }
 
     return reply.send({
-      count: allPerms.length,
-      permissions: allPerms,
+      count: enriched.length,
+      permissions: enriched,
       modules: grouped,
       grouped,
     });
@@ -282,6 +350,251 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
 
   app.get("/permissions", { preHandler: [authenticate] }, getPermissionsHandler);
   app.get("/roles/permissions", { preHandler: [authenticate] }, getPermissionsHandler);
+
+  // 1b. POST /api/permissions (create custom permission code)
+  app.post<{
+    Body: {
+      code: string;
+      name: string;
+      module: string;
+      description?: string;
+    };
+  }>("/permissions", { preHandler: [authenticate, authorizeRoleOrPermission(["admin"], ["roles:manage"])] }, async (request, reply) => {
+    const { code, name, module, description } = request.body || {};
+    const normalizedCode = (code || "").trim().toLowerCase();
+    const normalizedModule = (module || "").trim().toLowerCase();
+
+    if (!normalizedCode || !/^[a-z0-9_]+(:[a-z0-9_]+)+$/.test(normalizedCode)) {
+      return reply.status(400).send({
+        message: "Permission code must follow 'module:action' format using lowercase letters, numbers, underscores, and colons (e.g. 'analytics:export').",
+      });
+    }
+    if (!name || !name.trim()) {
+      return reply.status(400).send({ message: "Permission name is required" });
+    }
+    if (!normalizedModule) {
+      return reply.status(400).send({ message: "Module category is required" });
+    }
+
+    const [existing] = await db
+      .select({ id: permissions.id })
+      .from(permissions)
+      .where(eq(permissions.code, normalizedCode))
+      .limit(1);
+
+    if (existing) {
+      return reply.status(409).send({ message: `Permission code '${normalizedCode}' already exists.` });
+    }
+
+    const [created] = await db
+      .insert(permissions)
+      .values({
+        code: normalizedCode,
+        name: name.trim(),
+        module: normalizedModule,
+        description: description?.trim() || null,
+      })
+      .returning();
+
+    return reply.status(201).send({
+      message: "Custom permission created successfully",
+      permission: { ...created, isSystem: false },
+    });
+  });
+
+  // 1c. DELETE /api/permissions/:code (delete custom permission & clean up references)
+  app.delete<{
+    Params: { code: string };
+  }>("/permissions/:code", { preHandler: [authenticate, authorizeRoleOrPermission(["admin"], ["roles:manage"])] }, async (request, reply) => {
+    const code = decodeURIComponent(request.params.code || "").trim().toLowerCase();
+
+    if (BUILT_IN_PERMISSION_CODES.has(code)) {
+      return reply.status(400).send({ message: "Built-in system permissions cannot be deleted." });
+    }
+
+    const [existing] = await db
+      .select()
+      .from(permissions)
+      .where(eq(permissions.code, code))
+      .limit(1);
+
+    if (!existing) {
+      return reply.status(404).send({ message: "Permission code not found." });
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.delete(rolePermissions).where(eq(rolePermissions.permissionCode, code));
+      await tx.execute(
+        sql`UPDATE users SET permissions = array_remove(permissions, ${code}) WHERE ${code} = ANY(permissions)`
+      );
+      try {
+        await tx.execute(
+          sql`UPDATE module_access_rules SET required_permissions = array_remove(required_permissions, ${code}) WHERE ${code} = ANY(required_permissions)`
+        );
+      } catch {
+        // Ignore if module_access_rules table has not been pushed yet
+      }
+      await tx.delete(permissions).where(eq(permissions.code, code));
+    });
+
+    await cacheService.invalidatePattern("omni:access-rules:*");
+
+    return reply.send({
+      success: true,
+      message: `Custom permission '${code}' deleted successfully.`,
+      code,
+    });
+  });
+
+  // 1d. Dynamic Module Access Matrix Endpoints (/api/access-rules)
+  const resolveEffectiveAccessRules = async (orgId?: string | null) => {
+    const cacheKey = `omni:access-rules:${orgId || "global"}`;
+    const cached = await cacheService.get<any[]>(cacheKey);
+    if (cached && cached.length > 0) {
+      return cached;
+    }
+
+    const ruleMap = new Map<string, ModuleAccessRuleDefinition & { isOverridden: boolean }>();
+    for (const def of DEFAULT_MODULE_ACCESS_RULES) {
+      ruleMap.set(def.moduleKey, { ...def, isOverridden: false });
+    }
+
+    try {
+      const rows = await db
+        .select()
+        .from(moduleAccessRules)
+        .where(
+          orgId
+            ? or(isNull(moduleAccessRules.orgId), eq(moduleAccessRules.orgId, orgId))
+            : isNull(moduleAccessRules.orgId)
+        );
+
+      // Apply global DB rows first, then org-specific overrides
+      for (const row of rows.filter((r) => !r.orgId)) {
+        ruleMap.set(row.moduleKey, {
+          moduleKey: row.moduleKey,
+          mode: (row.mode as any) || "gated",
+          requiredPermissions: row.requiredPermissions || [],
+          matchMode: (row.matchMode as any) || "any",
+          fallbackRoles: row.fallbackRoles || [],
+          isOverridden: false,
+        });
+      }
+      if (orgId) {
+        for (const row of rows.filter((r) => r.orgId === orgId)) {
+          ruleMap.set(row.moduleKey, {
+            moduleKey: row.moduleKey,
+            mode: (row.mode as any) || "gated",
+            requiredPermissions: row.requiredPermissions || [],
+            matchMode: (row.matchMode as any) || "any",
+            fallbackRoles: row.fallbackRoles || [],
+            isOverridden: true,
+          });
+        }
+      }
+    } catch {
+      // Graceful fallback to DEFAULT_MODULE_ACCESS_RULES if table hasn't been pushed yet
+    }
+
+    const result = Array.from(ruleMap.values());
+    await cacheService.set(cacheKey, result, 300);
+    return result;
+  };
+
+  app.get("/access-rules", { preHandler: [authenticate] }, async (request, reply) => {
+    const rules = await resolveEffectiveAccessRules(request.user.orgId);
+    return reply.send({ count: rules.length, rules });
+  });
+
+  app.put<{
+    Params: { moduleKey: string };
+    Body: {
+      mode: "baseline" | "gated" | "disabled";
+      requiredPermissions?: string[];
+      matchMode?: "any" | "all";
+    };
+  }>(
+    "/access-rules/:moduleKey",
+    { preHandler: [authenticate, authorizeRoleOrPermission(["admin"], ["roles:manage"])] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "Organization ID is required" });
+      }
+
+      const { moduleKey } = request.params;
+      if (!VALID_MODULE_KEYS.has(moduleKey) || moduleKey === "platformOrgs") {
+        return reply.status(400).send({ message: `Invalid or locked workspace module '${moduleKey}'.` });
+      }
+
+      const { mode, requiredPermissions = [], matchMode = "any" } = request.body || {};
+      if (!["baseline", "gated", "disabled"].includes(mode)) {
+        return reply.status(400).send({ message: "Mode must be 'baseline', 'gated', or 'disabled'." });
+      }
+      if (!["any", "all"].includes(matchMode)) {
+        return reply.status(400).send({ message: "matchMode must be 'any' or 'all'." });
+      }
+
+      const defaultRule = DEFAULT_MODULE_ACCESS_RULES.find((r) => r.moduleKey === moduleKey)!;
+      const cleanedPerms = Array.from(new Set(requiredPermissions.map((p) => p.trim()).filter(Boolean)));
+
+      const [existing] = await db
+        .select()
+        .from(moduleAccessRules)
+        .where(and(eq(moduleAccessRules.orgId, orgId), eq(moduleAccessRules.moduleKey, moduleKey)))
+        .limit(1);
+
+      if (existing) {
+        await db
+          .update(moduleAccessRules)
+          .set({
+            mode,
+            requiredPermissions: cleanedPerms,
+            matchMode,
+            updatedAt: new Date(),
+          })
+          .where(eq(moduleAccessRules.id, existing.id));
+      } else {
+        await db.insert(moduleAccessRules).values({
+          orgId,
+          moduleKey,
+          mode,
+          requiredPermissions: cleanedPerms,
+          matchMode,
+          fallbackRoles: defaultRule.fallbackRoles,
+        });
+      }
+
+      await cacheService.del(`omni:access-rules:${orgId}`);
+      const updatedRules = await resolveEffectiveAccessRules(orgId);
+      const rule = updatedRules.find((r) => r.moduleKey === moduleKey);
+
+      return reply.send({
+        message: `Access rule for '${moduleKey}' updated successfully.`,
+        rule,
+      });
+    }
+  );
+
+  app.post(
+    "/access-rules/reset",
+    { preHandler: [authenticate, authorizeRoleOrPermission(["admin"], ["roles:manage"])] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "Organization ID is required" });
+      }
+
+      await db.delete(moduleAccessRules).where(eq(moduleAccessRules.orgId, orgId));
+      await cacheService.del(`omni:access-rules:${orgId}`);
+      const rules = await resolveEffectiveAccessRules(orgId);
+
+      return reply.send({
+        message: "Module Access Matrix reset to system defaults.",
+        rules,
+      });
+    }
+  );
 
   // 2. GET /api/roles (returns org roles with attached permissions and userCount)
   app.get("/roles", { preHandler: [authenticate] }, async (request, reply) => {
@@ -353,7 +666,7 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       description?: string;
       permissions?: string[];
     };
-  }>("/roles", { preHandler: [authenticate, authorize(["admin"])] }, async (request, reply) => {
+  }>("/roles", { preHandler: [authenticate, authorizeRoleOrPermission(["admin"], ["roles:manage"])] }, async (request, reply) => {
     const orgId = request.user.orgId;
     if (!orgId) {
       return reply.status(400).send({ message: "Organization ID is required" });
@@ -407,7 +720,7 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       description?: string;
       permissions?: string[];
     };
-  }>("/roles/:id", { preHandler: [authenticate, authorize(["admin"])] }, async (request, reply) => {
+  }>("/roles/:id", { preHandler: [authenticate, authorizeRoleOrPermission(["admin"], ["roles:manage"])] }, async (request, reply) => {
     const { id } = request.params;
     const orgId = request.user.orgId;
     if (!orgId) {
@@ -475,7 +788,7 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   // 5. DELETE /api/roles/:id (delete custom role; guard default roles)
   app.delete<{
     Params: { id: string };
-  }>("/roles/:id", { preHandler: [authenticate, authorize(["admin"])] }, async (request, reply) => {
+  }>("/roles/:id", { preHandler: [authenticate, authorizeRoleOrPermission(["admin"], ["roles:manage"])] }, async (request, reply) => {
     const { id } = request.params;
     const orgId = request.user.orgId;
     if (!orgId) {

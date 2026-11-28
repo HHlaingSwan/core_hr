@@ -1,8 +1,12 @@
 import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
+import * as SecureStore from 'expo-secure-store';
 import Constants from 'expo-constants';
 import { notificationsApi } from '../api/notificationsApi';
+
+const PUSH_TOKEN_STORAGE_KEY = 'expo_push_token';
+let lastRegisteredPushToken: string | null = null;
 
 // 1. Configure foreground notification display behavior (guarded for Expo Go)
 try {
@@ -76,6 +80,8 @@ export async function registerForPushNotificationsAsync(): Promise<string | null
       const deviceModel = Device.modelName || undefined;
 
       await notificationsApi.registerPushToken(token, platformName, deviceModel);
+      lastRegisteredPushToken = token;
+      await SecureStore.setItemAsync(PUSH_TOKEN_STORAGE_KEY, token).catch(() => {});
       console.log('✓ Registered Expo Push Token with backend:', token);
     }
   } catch (error: any) {
@@ -86,13 +92,31 @@ export async function registerForPushNotificationsAsync(): Promise<string | null
 }
 
 /**
+ * Deregisters the active device push token during logout while JWT auth is still active.
+ */
+export async function deregisterPushTokenAsync(): Promise<void> {
+  try {
+    const token =
+      lastRegisteredPushToken ||
+      (await SecureStore.getItemAsync(PUSH_TOKEN_STORAGE_KEY).catch(() => null));
+    if (token) {
+      await notificationsApi.deregisterPushToken(token);
+      lastRegisteredPushToken = null;
+      await SecureStore.deleteItemAsync(PUSH_TOKEN_STORAGE_KEY).catch(() => {});
+    }
+  } catch {
+    // Best-effort cleanup so logout never blocks on network failures
+  }
+}
+
+/**
  * Sets up foreground reception listeners and background tap listeners for deep linking.
  */
 export function setupNotificationListeners(
   onNotificationTapped?: (actionRoute?: string, data?: any) => void
 ): () => void {
   try {
-    const foregroundSubscription = Notifications.addNotificationReceivedListener((notification) => {
+    const foregroundSubscription = Notifications.addNotificationReceivedListener(() => {
       // Notification banner displays automatically via setNotificationHandler
     });
 

@@ -1,8 +1,8 @@
 import { FastifyRequest, FastifyReply } from "fastify";
-import { eq, and } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "../db/index";
 import { users } from "../db/schema/users";
-import { rolePermissions, permissions } from "../db/schema/permissions";
+import { roles as rolesTable, rolePermissions } from "../db/schema/permissions";
 
 export interface JwtPayload {
   userId: string;
@@ -13,6 +13,139 @@ export interface JwtPayload {
   branchId?: string;
   isOrgAdmin?: boolean;
   jti?: string;
+}
+
+export const ESS_ONLY_PERMISSIONS = new Set<string>([
+  "attendance:punch",
+  "attendance:view",
+  "attendance:manage",
+  "leaves:apply",
+  "leaves:view",
+  "payroll:view",
+  "claims:submit",
+  "claims:view",
+  "announcements:view",
+]);
+
+export function hasWebDashboardPermissions(permissions: string[] = []): boolean {
+  return permissions.some((code) => !ESS_ONLY_PERMISSIONS.has(code));
+}
+
+export interface EffectivePermissionsResult {
+  role: string;
+  roleId: string | null;
+  isCustomRole: boolean;
+  isOrgAdmin: boolean;
+  hasDirectPermissions: boolean;
+  hasExplicitPolicy: boolean;
+  permissions: string[];
+}
+
+/**
+ * Resolves a user's combined permissions from direct `users.permissions`
+ * overrides and `role_permissions` for their assigned `roleId`.
+ */
+export async function getUserEffectivePermissions(
+  userId: string
+): Promise<EffectivePermissionsResult> {
+  const [user] = await db
+    .select({
+      role: users.role,
+      roleId: users.roleId,
+      isOrgAdmin: users.isOrgAdmin,
+      permissions: users.permissions,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+
+  if (!user) {
+    return {
+      role: "employee",
+      roleId: null,
+      isCustomRole: false,
+      isOrgAdmin: false,
+      hasDirectPermissions: false,
+      hasExplicitPolicy: false,
+      permissions: [],
+    };
+  }
+
+  const direct = Array.isArray(user.permissions) ? user.permissions : [];
+  const permSet = new Set<string>(direct);
+  let isCustomRole = false;
+
+  if (user.roleId) {
+    const [assignedRole] = await db
+      .select({ isSystemDefault: rolesTable.isSystemDefault })
+      .from(rolesTable)
+      .where(eq(rolesTable.id, user.roleId))
+      .limit(1);
+
+    if (assignedRole && !assignedRole.isSystemDefault) {
+      isCustomRole = true;
+    }
+
+    const rolePerms = await db
+      .select({ permissionCode: rolePermissions.permissionCode })
+      .from(rolePermissions)
+      .where(eq(rolePermissions.roleId, user.roleId));
+
+    for (const rp of rolePerms) {
+      permSet.add(rp.permissionCode);
+    }
+  }
+
+  const hasDirectPermissions = Array.isArray(user.permissions) && user.permissions.length > 0;
+  const hasExplicitPolicy = isCustomRole || hasDirectPermissions;
+
+  return {
+    role: user.role,
+    roleId: user.roleId ?? null,
+    isCustomRole,
+    isOrgAdmin: Boolean(user.isOrgAdmin) || user.role === "org_admin",
+    hasDirectPermissions,
+    hasExplicitPolicy,
+    permissions: Array.from(permSet),
+  };
+}
+
+function matchesBaseRole(userRole: string, allowedRoles: string[]): boolean {
+  const normalized = [userRole];
+  if (userRole === "finance") normalized.push("payroll");
+  if (userRole === "payroll") normalized.push("finance");
+  return allowedRoles.some((r) => normalized.includes(r));
+}
+
+/**
+ * Shared check supporting both canonical permissions and legacy base role fallback.
+ */
+export async function hasRoleOrPermission(
+  userId: string,
+  allowedRoles: string[],
+  requiredPermissions: string[],
+  options?: { isJwtOrgAdmin?: boolean; fallbackOnEmptyRoleId?: boolean }
+): Promise<boolean> {
+  if (options?.isJwtOrgAdmin) {
+    return true;
+  }
+
+  const effective = await getUserEffectivePermissions(userId);
+  if (effective.isOrgAdmin || effective.permissions.includes("*")) {
+    return true;
+  }
+
+  if (requiredPermissions.some((code) => effective.permissions.includes(code))) {
+    return true;
+  }
+
+  // Strictly enforce explicit permissions when user has roleId/permissions,
+  // unless caller permits legacy role fallback when permissions haven't matched.
+  if (!effective.hasExplicitPolicy || options?.fallbackOnEmptyRoleId) {
+    return matchesBaseRole(effective.role, allowedRoles);
+  }
+
+  return false;
 }
 
 declare module "@fastify/jwt" {
@@ -86,7 +219,8 @@ export function authorize(roles: string[]) {
  * 2. User has direct custom permission in users.permissions (e.g. ['notifications:send'])
  * 3. User's assigned role includes the required permission code
  */
-export function authorizePermission(permissionCode: string) {
+export function authorizePermission(permissionCodes: string | string[]) {
+  const required = Array.isArray(permissionCodes) ? permissionCodes : [permissionCodes];
   return async (request: FastifyRequest, reply: FastifyReply) => {
     if (!request.user) {
       return reply.status(403).send({
@@ -96,48 +230,66 @@ export function authorizePermission(permissionCode: string) {
       });
     }
 
-    // Organization Administrator always holds full broadcast and administrative privileges
+    // Organization Administrator always holds full administrative privileges
     if (Boolean(request.user.isOrgAdmin) || request.user.role === "org_admin") {
       return;
     }
 
-    // Query user profile to inspect direct custom permissions and role mapping
-    const [user] = await db
-      .select({
-        permissions: users.permissions,
-        roleId: users.roleId,
-      })
-      .from(users)
-      .where(eq(users.id, request.user.userId))
-      .limit(1);
-
-    const directPermissions = user?.permissions || [];
-    if (directPermissions.includes(permissionCode)) {
+    const effective = await getUserEffectivePermissions(request.user.userId);
+    if (
+      effective.isOrgAdmin ||
+      effective.permissions.includes("*") ||
+      required.some((code) => effective.permissions.includes(code))
+    ) {
       return;
-    }
-
-    // Check permissions granted via assigned role
-    if (user?.roleId) {
-      const [rolePerm] = await db
-        .select({ id: rolePermissions.id })
-        .from(rolePermissions)
-        .where(
-          and(
-            eq(rolePermissions.roleId, user.roleId),
-            eq(rolePermissions.permissionCode, permissionCode)
-          )
-        )
-        .limit(1);
-
-      if (rolePerm) {
-        return;
-      }
     }
 
     return reply.status(403).send({
       statusCode: 403,
       error: "Forbidden",
-      message: `Access denied. Requires '${permissionCode}' permission assigned by your Organization Administrator.`,
+      message: `Access denied. Requires '${required.join("' or '")}' permission assigned by your Organization Administrator.`,
+    });
+  };
+}
+
+/**
+ * Hybrid PBAC Guard:
+ * Checks effective permissions (direct + assigned roleId) first,
+ * with safe fallback to base roles for legacy accounts without explicit policy.
+ */
+export function authorizeRoleOrPermission(roles: string[], permissions: string[]) {
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!request.user) {
+      return reply.status(403).send({
+        statusCode: 403,
+        error: "Forbidden",
+        message: "You do not have permission to access this resource",
+      });
+    }
+
+    if (roles.includes("superadmin")) {
+      if (request.user.role === "superadmin") {
+        return;
+      }
+      return reply.status(403).send({
+        statusCode: 403,
+        error: "Forbidden",
+        message: "Platform SuperAdmin access required",
+      });
+    }
+
+    const allowed = await hasRoleOrPermission(request.user.userId, roles, permissions, {
+      isJwtOrgAdmin: Boolean(request.user.isOrgAdmin) || request.user.role === "org_admin",
+    });
+
+    if (allowed) {
+      return;
+    }
+
+    return reply.status(403).send({
+      statusCode: 403,
+      error: "Forbidden",
+      message: `Access denied. Requires '${permissions.join("' or '")}' permission.`,
     });
   };
 }

@@ -24,6 +24,8 @@ export interface CheckInRequestDto {
   longitude: number;
   accuracy?: number;
   deviceId?: string;
+  isMockLocation?: boolean;
+  address?: string;
   isRemoteConfirmed?: boolean;
   remoteReason?: string;
   notes?: string;
@@ -33,6 +35,8 @@ export interface CheckOutRequestDto {
   latitude: number;
   longitude: number;
   deviceId?: string;
+  isMockLocation?: boolean;
+  address?: string;
   isRemoteConfirmed?: boolean;
   remoteReason?: string;
   notes?: string;
@@ -53,6 +57,8 @@ export interface AttendanceRecordDto {
   checkOutTime?: string; // HH:mm:ss
   status: AttendanceStatus;
   workHours?: number; // e.g. 8.5
+  lateMinutes?: number;
+  approvalStatus?: string;
   isLateCheckIn?: boolean;
   isEarlyCheckOut?: boolean;
   isOutsideGeofence?: boolean;

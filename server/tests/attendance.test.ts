@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { eq, and } from 'drizzle-orm';
 import { buildApp } from '../src/app';
+import { db } from '../src/db/index';
+import { attendanceRecords, attendancePunches } from '../src/db/schema/attendance';
 import type { FastifyInstance } from 'fastify';
 
 describe('Attendance API Integration Pipeline', () => {
@@ -228,5 +231,93 @@ describe('Attendance API Integration Pipeline', () => {
     expect(body.attendanceRecord.locationName).toBe(selectedBranch.name);
     expect(body.attendanceRecord.isRegularized).toBe(true);
     expect(body.punch.branchId).toBe(selectedBranch.id);
+  });
+
+  it('Step 10: Check-in state guards prevent duplicate check-in and invalid check-out', async () => {
+    // Acquire user token who has not checked in today
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: {
+        email: 'manager@omnihr.com',
+        password: 'password123',
+      },
+    });
+    expect(loginRes.statusCode).toBe(200);
+    const userToken = loginRes.json().accessToken;
+    const userPayload = loginRes.json().user;
+
+    // Reset today's attendance for this test user to ensure repeatable test execution
+    const today = new Date().toISOString().split('T')[0];
+    await db.delete(attendanceRecords).where(and(eq(attendanceRecords.userId, userPayload.id), eq(attendanceRecords.date, today)));
+    await db.delete(attendancePunches).where(eq(attendancePunches.userId, userPayload.id));
+
+    // 1. First check-in: Should succeed
+    const firstCheckIn = await app.inject({
+      method: 'POST',
+      url: '/api/attendance/check-in',
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: {
+        latitude: 16.8236,
+        longitude: 96.1309,
+        isRemoteConfirmed: true,
+      },
+    });
+    expect(firstCheckIn.statusCode).toBe(200);
+
+    // 2. Duplicate check-in on same day: MUST fail with 400
+    const secondCheckIn = await app.inject({
+      method: 'POST',
+      url: '/api/attendance/check-in',
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: {
+        latitude: 16.8236,
+        longitude: 96.1309,
+        isRemoteConfirmed: true,
+      },
+    });
+    expect(secondCheckIn.statusCode).toBe(400);
+    expect(secondCheckIn.json().message).toContain('already checked in');
+
+    // 3. First check-out: Should succeed
+    const firstCheckOut = await app.inject({
+      method: 'POST',
+      url: '/api/attendance/check-out',
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: {
+        latitude: 16.8236,
+        longitude: 96.1309,
+        isRemoteConfirmed: true,
+      },
+    });
+    expect(firstCheckOut.statusCode).toBe(200);
+
+    // 4. Duplicate check-out: MUST fail with 400
+    const secondCheckOut = await app.inject({
+      method: 'POST',
+      url: '/api/attendance/check-out',
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: {
+        latitude: 16.8236,
+        longitude: 96.1309,
+        isRemoteConfirmed: true,
+      },
+    });
+    expect(secondCheckOut.statusCode).toBe(400);
+    expect(secondCheckOut.json().message).toContain('already checked out');
+
+    // 5. Attempt check-in after completed checkout: MUST fail with 400
+    const thirdCheckIn = await app.inject({
+      method: 'POST',
+      url: '/api/attendance/check-in',
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: {
+        latitude: 16.8236,
+        longitude: 96.1309,
+        isRemoteConfirmed: true,
+      },
+    });
+    expect(thirdCheckIn.statusCode).toBe(400);
+    expect(thirdCheckIn.json().message).toContain('already been completed');
   });
 });

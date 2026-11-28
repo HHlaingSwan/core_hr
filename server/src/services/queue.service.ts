@@ -1,6 +1,6 @@
 import { Queue, Worker, Job } from "bullmq";
 import { config } from "../config/index";
-import { isRedisAvailable, redis } from "../db/redis";
+import { isRedisAvailable } from "../db/redis";
 import { pushService, SendNotificationOptions } from "./push.service";
 
 const QUEUE_NAME = "omni_hr_notifications";
@@ -29,7 +29,7 @@ try {
     },
   });
 
-  notificationQueue.on("error", (err) => {
+  notificationQueue.on("error", () => {
     // Suppress unhandled queue connection spam when Redis is offline in dev
   });
 } catch (err: any) {
@@ -55,7 +55,7 @@ export class QueueService {
         }
       );
 
-      notificationWorker.on("completed", (job) => {
+      notificationWorker.on("completed", () => {
         // Job completed cleanly
       });
 
@@ -63,7 +63,7 @@ export class QueueService {
         console.warn(`⚠️ [QueueWorker] Notification job ${job?.id} failed:`, err.message);
       });
 
-      notificationWorker.on("error", (err) => {
+      notificationWorker.on("error", () => {
         // Worker connection handling
       });
 

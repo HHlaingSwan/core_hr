@@ -46,4 +46,30 @@ export const attendanceApi = {
     );
     return response.data;
   },
+
+  getOutsitePending: async (): Promise<
+    Array<{
+      id: string;
+      userId: string;
+      employeeName: string;
+      employeeCode: string;
+      departmentName: string;
+      date: string;
+      clockInTime: string | null;
+      clockOutTime: string | null;
+      latitude: string | null;
+      longitude: string | null;
+      locationName: string | null;
+      note: string | null;
+      approvalStatus: string;
+    }>
+  > => {
+    const response = await apiClient.get('/attendance/outsite/pending');
+    return response.data;
+  },
+
+  reviewOutsite: async (id: string, status: 'approved' | 'rejected', comment?: string) => {
+    const response = await apiClient.put(`/attendance/outsite/${id}/review`, { status, comment });
+    return response.data;
+  },
 };

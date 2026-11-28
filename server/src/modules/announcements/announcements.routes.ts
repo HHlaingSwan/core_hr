@@ -3,7 +3,7 @@ import { eq, and, desc, sql } from "drizzle-orm";
 import { db } from "../../db/index";
 import { announcements, announcementReads } from "../../db/schema/announcements";
 import { users } from "../../db/schema/users";
-import { authenticate, authorize } from "../../middleware/auth";
+import { authenticate, authorizeRoleOrPermission } from "../../middleware/auth";
 import { cacheService } from "../../services/cache.service";
 import { queueService } from "../../services/queue.service";
 
@@ -101,7 +101,7 @@ export const announcementsRoutes: FastifyPluginAsync = async (app: FastifyInstan
       fullBody: string;
       priority?: "Standard" | "Urgent";
     };
-  }>("/", { preHandler: [authenticate, authorize(["admin", "hr", "director", "c_level"])] }, async (request, reply) => {
+  }>("/", { preHandler: [authenticate, authorizeRoleOrPermission(["admin", "hr", "director", "c_level"], ["announcements:manage"])] }, async (request, reply) => {
     const { orgId } = request.user;
     const body = request.body;
 

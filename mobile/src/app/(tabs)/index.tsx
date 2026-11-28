@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { View, Text, TouchableOpacity, RefreshControl } from "react-native";
+import { RefreshControl } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Animated, {
   useSharedValue,
@@ -11,7 +11,6 @@ import {
   useAuthStore,
   useAttendanceStore,
   useAnnouncementStore,
-  useToastStore,
 } from "../../stores";
 import { DailyCommandCenter } from "../../components/home/DailyCommandCenter";
 import { AnnouncementsSection } from "../../components/home/AnnouncementsSection";
@@ -19,7 +18,7 @@ import { PunchSuccessModal } from "../../components/home/PunchSuccessModal";
 import { CollapsibleHeader } from "../../components/common/CollapsibleHeader";
 
 export default function HomeScreen() {
-  const { user } = useAuthStore();
+  const { user, isAuthenticated } = useAuthStore();
   const { initializeAttendance, tickClock } = useAttendanceStore();
   const { fetchAnnouncements } = useAnnouncementStore();
 
@@ -35,16 +34,25 @@ export default function HomeScreen() {
     },
   });
 
-  // Initialize saved attendance, live announcements, and start real-time second tick
+  // Start real-time second tick
   useEffect(() => {
-    initializeAttendance();
-    fetchAnnouncements();
-
     const timer = setInterval(() => {
       tickClock();
     }, 1000);
     return () => clearInterval(timer);
-  }, [initializeAttendance, tickClock, fetchAnnouncements]);
+  }, [tickClock]);
+
+  // Fetch attendance and announcements strictly after authenticated session is established
+  useEffect(() => {
+    if (!isAuthenticated || user?.mustChangePassword) return;
+    initializeAttendance();
+    fetchAnnouncements();
+  }, [
+    isAuthenticated,
+    user?.mustChangePassword,
+    initializeAttendance,
+    fetchAnnouncements,
+  ]);
 
   const onRefresh = () => {
     setRefreshing(true);

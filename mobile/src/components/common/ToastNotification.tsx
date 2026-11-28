@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useMemo, useCallback } from "react";
+import React, { useEffect, useState, useMemo, useCallback } from "react";
 import { View, Text, Pressable, Animated, PanResponder } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
@@ -11,8 +11,7 @@ export function ToastNotification() {
   const { toast, hideToast } = useToastStore();
 
   const [activeToast, setActiveToast] = useState(toast);
-  const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isDismissingRef = useRef(false);
+  const [isDismissing, setIsDismissing] = useState(false);
 
   // Animation values (useMemo prevents React 19 ref access during render)
   const translateY = useMemo(() => new Animated.Value(-70), []);
@@ -20,13 +19,8 @@ export function ToastNotification() {
   const scale = useMemo(() => new Animated.Value(0.94), []);
 
   const triggerDismiss = useCallback(() => {
-    if (isDismissingRef.current) return;
-    isDismissingRef.current = true;
-
-    if (dismissTimerRef.current) {
-      clearTimeout(dismissTimerRef.current);
-      dismissTimerRef.current = null;
-    }
+    if (isDismissing) return;
+    setIsDismissing(true);
 
     Animated.parallel([
       Animated.timing(translateY, {
@@ -45,20 +39,21 @@ export function ToastNotification() {
         useNativeDriver: true,
       }),
     ]).start(() => {
-      isDismissingRef.current = false;
+      setIsDismissing(false);
       setActiveToast(null);
       hideToast();
     });
-  }, [translateY, opacity, scale, hideToast]);
+  }, [isDismissing, translateY, opacity, scale, hideToast]);
 
   useEffect(() => {
-    if (toast) {
-      setActiveToast(toast);
-      isDismissingRef.current = false;
+    let rafId: number | null = null;
+    let dismissTimer: ReturnType<typeof setTimeout> | null = null;
 
-      if (dismissTimerRef.current) {
-        clearTimeout(dismissTimerRef.current);
-      }
+    if (toast) {
+      rafId = requestAnimationFrame(() => {
+        setActiveToast(toast);
+        setIsDismissing(false);
+      });
 
       try {
         if (toast.type === "success") {
@@ -95,19 +90,24 @@ export function ToastNotification() {
         }),
       ]).start();
 
-      dismissTimerRef.current = setTimeout(() => {
+      dismissTimer = setTimeout(() => {
         triggerDismiss();
       }, 2800);
-    } else if (activeToast && !isDismissingRef.current) {
-      triggerDismiss();
+    } else if (activeToast && !isDismissing) {
+      rafId = requestAnimationFrame(() => {
+        triggerDismiss();
+      });
     }
 
     return () => {
-      if (dismissTimerRef.current) {
-        clearTimeout(dismissTimerRef.current);
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+      }
+      if (dismissTimer) {
+        clearTimeout(dismissTimer);
       }
     };
-  }, [toast, translateY, opacity, scale, triggerDismiss]);
+  }, [toast, activeToast, isDismissing, translateY, opacity, scale, triggerDismiss]);
 
   // Swipe up to dismiss
   const panResponder = useMemo(

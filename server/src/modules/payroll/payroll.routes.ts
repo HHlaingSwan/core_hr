@@ -2,7 +2,7 @@ import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { eq, and, desc } from "drizzle-orm";
 import { db } from "../../db/index";
 import { payslips, payslipItems } from "../../db/schema/payroll";
-import { authenticate } from "../../middleware/auth";
+import { authenticate, hasRoleOrPermission } from "../../middleware/auth";
 
 export const payrollRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   app.addHook("preHandler", authenticate);
@@ -44,10 +44,13 @@ export const payrollRoutes: FastifyPluginAsync = async (app: FastifyInstance) =>
     Params: { id: string };
   }>("/payslips/:id", async (request, reply) => {
     const { id } = request.params;
-    const { userId, role } = request.user;
-    const isStaffOrAdmin =
-      Boolean(request.user.isOrgAdmin) ||
-      ["admin", "payroll", "finance", "hr", "director", "c_level", "org_admin"].includes(role);
+    const { userId } = request.user;
+    const isStaffOrAdmin = await hasRoleOrPermission(
+      userId,
+      ["admin", "payroll", "finance", "hr", "director", "c_level", "org_admin"],
+      ["payroll:process", "employees:salary:view"],
+      { isJwtOrgAdmin: Boolean(request.user.isOrgAdmin) }
+    );
 
     const conditions = [eq(payslips.id, id)];
     // Enforce ownership: Non-admins can strictly only fetch their own payslips

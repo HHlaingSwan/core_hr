@@ -6,9 +6,87 @@ import {
   attendancePunches,
   officeLocations,
   attendanceRegularizations,
+  shifts,
+  shiftAssignments,
+  attendanceAuditLogs,
 } from "../../db/schema/attendance";
 import { users } from "../../db/schema/users";
-import { authenticate, authorize } from "../../middleware/auth";
+import { leaveRequests } from "../../db/schema/leaves";
+import { authenticate, authorizeRoleOrPermission } from "../../middleware/auth";
+import { queueService } from "../../services/queue.service";
+
+interface EffectiveShiftConfig {
+  startTime: string;
+  endTime: string;
+  gracePeriodMinutes: number;
+  halfDayThresholdMinutes: number;
+  workingDays: string[];
+}
+
+const DEFAULT_SHIFT_CONFIG: EffectiveShiftConfig = {
+  startTime: "09:00:00",
+  endTime: "17:00:00",
+  gracePeriodMinutes: 15,
+  halfDayThresholdMinutes: 120,
+  workingDays: ["mon", "tue", "wed", "thu", "fri"],
+};
+
+async function getEffectiveShiftForUser(
+  orgId: string | undefined,
+  userId: string,
+  dateStr: string,
+): Promise<EffectiveShiftConfig> {
+  if (!orgId) return DEFAULT_SHIFT_CONFIG;
+
+  const [assignment] = await db
+    .select({
+      startTime: shifts.startTime,
+      endTime: shifts.endTime,
+      gracePeriodMinutes: shifts.gracePeriodMinutes,
+      halfDayThresholdMinutes: shifts.halfDayThresholdMinutes,
+      workingDays: shifts.workingDays,
+    })
+    .from(shiftAssignments)
+    .innerJoin(shifts, eq(shiftAssignments.shiftId, shifts.id))
+    .where(
+      and(
+        eq(shiftAssignments.userId, userId),
+        lte(shiftAssignments.effectiveFrom, dateStr),
+      ),
+    )
+    .orderBy(desc(shiftAssignments.effectiveFrom))
+    .limit(1);
+
+  if (assignment) return assignment;
+
+  const [orgDefault] = await db
+    .select({
+      startTime: shifts.startTime,
+      endTime: shifts.endTime,
+      gracePeriodMinutes: shifts.gracePeriodMinutes,
+      halfDayThresholdMinutes: shifts.halfDayThresholdMinutes,
+      workingDays: shifts.workingDays,
+    })
+    .from(shifts)
+    .where(and(eq(shifts.orgId, orgId), eq(shifts.isDefault, true)))
+    .limit(1);
+
+  return orgDefault || DEFAULT_SHIFT_CONFIG;
+}
+
+function evaluateCheckInTiming(now: Date, shift: EffectiveShiftConfig) {
+  const [startH, startM] = shift.startTime.split(":").map(Number);
+  const startTotalMinutes = (startH || 9) * 60 + (startM || 0);
+  const nowTotalMinutes = now.getHours() * 60 + now.getMinutes();
+  const diffMinutes = Math.max(0, nowTotalMinutes - startTotalMinutes);
+  const isLate = diffMinutes > shift.gracePeriodMinutes;
+  const isHalfDay = diffMinutes > shift.halfDayThresholdMinutes;
+  return {
+    lateMinutes: isLate ? diffMinutes : 0,
+    isLate,
+    isHalfDay,
+  };
+}
 
 // Haversine formula to compute exact distance in meters between two GPS coordinates
 function getDistanceInMeters(
@@ -70,6 +148,200 @@ export const attendanceRoutes: FastifyPluginAsync = async (
 
     return reply.send(branches);
   });
+
+  // 1b. Create Office Branch & Geofence (HR / Admin)
+  app.post<{
+    Body: {
+      name: string;
+      code?: string;
+      latitude: string | number;
+      longitude: string | number;
+      radiusMeters?: number;
+      address?: string;
+    };
+  }>(
+    "/branches",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["shifts:manage"])] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "Organization ID is required" });
+      }
+      const { name, code, latitude, longitude, radiusMeters = 200, address } = request.body || {};
+      if (!name?.trim() || latitude === undefined || longitude === undefined) {
+        return reply.status(400).send({ message: "name, latitude, and longitude are required" });
+      }
+
+      const [created] = await db
+        .insert(officeLocations)
+        .values({
+          orgId,
+          name: name.trim(),
+          code: code?.trim() || null,
+          latitude: String(latitude),
+          longitude: String(longitude),
+          radiusMeters: Math.max(20, Math.min(5000, Number(radiusMeters) || 200)),
+          address: address?.trim() || null,
+          isActive: true,
+        })
+        .returning();
+
+      return reply.status(201).send(created);
+    },
+  );
+
+  // 1c. Update Office Branch & Geofence
+  app.put<{
+    Params: { id: string };
+    Body: {
+      name?: string;
+      code?: string;
+      latitude?: string | number;
+      longitude?: string | number;
+      radiusMeters?: number;
+      address?: string;
+      isActive?: boolean;
+    };
+  }>(
+    "/branches/:id",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["shifts:manage"])] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      const { id } = request.params;
+      const body = request.body || {};
+
+      const [existing] = await db
+        .select()
+        .from(officeLocations)
+        .where(and(eq(officeLocations.id, id), orgId ? eq(officeLocations.orgId, orgId) : undefined))
+        .limit(1);
+
+      if (!existing) {
+        return reply.status(404).send({ message: "Branch not found" });
+      }
+
+      const [updated] = await db
+        .update(officeLocations)
+        .set({
+          name: body.name?.trim() ?? existing.name,
+          code: body.code !== undefined ? body.code?.trim() || null : existing.code,
+          latitude: body.latitude !== undefined ? String(body.latitude) : existing.latitude,
+          longitude: body.longitude !== undefined ? String(body.longitude) : existing.longitude,
+          radiusMeters:
+            body.radiusMeters !== undefined
+              ? Math.max(20, Math.min(5000, Number(body.radiusMeters) || 200))
+              : existing.radiusMeters,
+          address: body.address !== undefined ? body.address?.trim() || null : existing.address,
+          isActive: typeof body.isActive === "boolean" ? body.isActive : existing.isActive,
+        })
+        .where(eq(officeLocations.id, id))
+        .returning();
+
+      return reply.send(updated);
+    },
+  );
+
+  // 1d. Deactivate Office Branch
+  app.delete<{ Params: { id: string } }>(
+    "/branches/:id",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["shifts:manage"])] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      const { id } = request.params;
+      const [updated] = await db
+        .update(officeLocations)
+        .set({ isActive: false })
+        .where(and(eq(officeLocations.id, id), orgId ? eq(officeLocations.orgId, orgId) : undefined))
+        .returning();
+
+      if (!updated) {
+        return reply.status(404).send({ message: "Branch not found" });
+      }
+      return reply.send({ message: "Branch deactivated", id: updated.id });
+    },
+  );
+
+  // 1e. Get Organization Shifts & Default Fixed Shift Config
+  app.get("/shifts", async (request, reply) => {
+    const orgId = request.user.orgId;
+    if (!orgId) {
+      return reply.status(400).send({ message: "Organization ID is required" });
+    }
+    const orgShifts = await db.select().from(shifts).where(eq(shifts.orgId, orgId));
+    const defaultShift = orgShifts.find((s) => s.isDefault) || {
+      id: null,
+      orgId,
+      name: "Standard Office Shift",
+      startTime: DEFAULT_SHIFT_CONFIG.startTime,
+      endTime: DEFAULT_SHIFT_CONFIG.endTime,
+      gracePeriodMinutes: DEFAULT_SHIFT_CONFIG.gracePeriodMinutes,
+      halfDayThresholdMinutes: DEFAULT_SHIFT_CONFIG.halfDayThresholdMinutes,
+      workingDays: DEFAULT_SHIFT_CONFIG.workingDays,
+      isDefault: true,
+      breakMinutes: 60,
+    };
+    return reply.send({ defaultShift, shifts: orgShifts });
+  });
+
+  // 1f. Update Organization Default Fixed Shift & Grace Period
+  app.put<{
+    Body: {
+      name?: string;
+      startTime: string;
+      endTime: string;
+      gracePeriodMinutes: number;
+      halfDayThresholdMinutes: number;
+      workingDays: string[];
+      breakMinutes?: number;
+    };
+  }>(
+    "/shifts/default",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["shifts:manage"])] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "Organization ID is required" });
+      }
+      const body = request.body || {};
+      if (!body.startTime || !body.endTime) {
+        return reply.status(400).send({ message: "startTime and endTime are required" });
+      }
+
+      const [existingDefault] = await db
+        .select()
+        .from(shifts)
+        .where(and(eq(shifts.orgId, orgId), eq(shifts.isDefault, true)))
+        .limit(1);
+
+      const payload = {
+        name: body.name?.trim() || "Standard Office Shift",
+        startTime: body.startTime,
+        endTime: body.endTime,
+        gracePeriodMinutes: Math.max(0, Number(body.gracePeriodMinutes) || 0),
+        halfDayThresholdMinutes: Math.max(15, Number(body.halfDayThresholdMinutes) || 120),
+        workingDays: Array.isArray(body.workingDays) && body.workingDays.length > 0
+          ? body.workingDays
+          : DEFAULT_SHIFT_CONFIG.workingDays,
+        breakMinutes: Math.max(0, Number(body.breakMinutes) || 60),
+        isDefault: true,
+      };
+
+      if (existingDefault) {
+        const [updated] = await db
+          .update(shifts)
+          .set(payload)
+          .where(eq(shifts.id, existingDefault.id))
+          .returning();
+        return reply.send(updated);
+      }
+
+      const [created] = await db
+        .insert(shifts)
+        .values({ orgId, ...payload })
+        .returning();
+      return reply.status(201).send(created);
+    },
+  );
 
   // 2. Attendance Summary (Optimized with Database SQL Aggregations)
   app.get("/summary", async (request, reply) => {
@@ -186,14 +458,20 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       checkInTime: formatTimeString(r.clockInTime),
       checkOutTime: formatTimeString(r.clockOutTime),
       status:
-        r.status === "late"
-          ? "Late"
-          : r.status === "remote"
-            ? "Remote"
-            : r.status === "on_leave"
-              ? "OnLeave"
-              : "Present",
+        r.status === "half_day"
+          ? "HalfDay"
+          : r.status === "late"
+            ? "Late"
+            : r.status === "remote"
+              ? "Remote"
+              : r.status === "on_leave"
+                ? "OnLeave"
+                : r.status === "absent"
+                  ? "Absent"
+                  : "Present",
+      approvalStatus: r.approvalStatus,
       workHours: Number(((r.workMinutes || 0) / 60).toFixed(1)),
+      lateMinutes: r.lateMinutes || 0,
       isLateCheckIn: (r.lateMinutes || 0) > 0,
       isEarlyCheckOut: (r.undertimeMinutes || 0) > 0,
       locationName: r.locationName || "Office Location",
@@ -203,6 +481,74 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     return reply.send(mapped);
   });
 
+  // 3b. Team Daily Attendance Roster (Scoped by Organization & Manager Hierarchy)
+  app.get<{
+    Querystring: { date?: string };
+  }>(
+    "/team",
+    {
+      preHandler: [
+        authorizeRoleOrPermission(
+          ["admin", "hr", "manager", "director", "c_level", "payroll", "finance"],
+          ["attendance:view", "attendance:approve"]
+        ),
+      ],
+    },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "No organization associated with user" });
+      }
+
+      const targetDate = request.query?.date || new Date().toISOString().split("T")[0];
+      const callerRole = (request.user.role || "").toLowerCase();
+
+      const conditions = [
+        eq(attendanceRecords.orgId, orgId),
+        eq(attendanceRecords.date, targetDate),
+      ];
+
+      if (callerRole === "manager" && !request.user.isOrgAdmin) {
+        conditions.push(eq(users.managerId, request.user.userId));
+      }
+
+      const rows = await db
+        .select({
+          userId: attendanceRecords.userId,
+          employeeName: users.name,
+          employeeCode: users.employeeCode,
+          departmentName: users.departmentName,
+          date: attendanceRecords.date,
+          status: attendanceRecords.status,
+          clockInTime: attendanceRecords.clockInTime,
+          clockOutTime: attendanceRecords.clockOutTime,
+          locationName: attendanceRecords.locationName,
+          branchId: attendanceRecords.branchId,
+          lateMinutes: attendanceRecords.lateMinutes,
+        })
+        .from(attendanceRecords)
+        .innerJoin(users, eq(attendanceRecords.userId, users.id))
+        .where(and(...conditions))
+        .orderBy(users.employeeCode);
+
+      return reply.send(
+        rows.map((r) => ({
+          userId: r.userId,
+          employeeName: r.employeeName,
+          employeeCode: r.employeeCode,
+          departmentName: r.departmentName,
+          date: r.date,
+          status: r.status,
+          checkInTime: formatTimeString(r.clockInTime) || null,
+          checkOutTime: formatTimeString(r.clockOutTime) || null,
+          locationName: r.locationName || null,
+          branchId: r.branchId || null,
+          lateMinutes: r.lateMinutes || 0,
+        }))
+      );
+    }
+  );
+
   // 4. Precision Check-In (Multi-Office Haversine Evaluation & Remote Prompt)
   app.post<{
     Body: {
@@ -210,6 +556,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       longitude: number;
       accuracy?: number;
       deviceId?: string;
+      isMockLocation?: boolean;
+      address?: string;
       isRemoteConfirmed?: boolean;
       remoteReason?: string;
       notes?: string;
@@ -222,6 +570,28 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(
       now.getMinutes(),
     ).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
+
+    if (body.isMockLocation) {
+      await db.insert(attendanceAuditLogs).values({
+        orgId: orgId || null,
+        actorId: userId,
+        targetUserId: userId,
+        action: "MOCK_GPS_BLOCKED",
+        severity: "critical",
+        comment: `Fake GPS / Mock Location blocked on check-in (${body.latitude ?? "?"}, ${body.longitude ?? "?"})`,
+        metadata: JSON.stringify({
+          punchType: "check_in",
+          latitude: body.latitude,
+          longitude: body.longitude,
+          deviceId: body.deviceId || null,
+        }),
+      });
+      return reply.status(403).send({
+        statusCode: 403,
+        error: "Forbidden",
+        message: "Mock Location / Fake GPS detected. Check-in is blocked and this incident has been logged.",
+      });
+    }
 
     console.log("[body]", body);
 
@@ -283,21 +653,23 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       });
     }
 
-    // Determine status & location
-    const isLate =
-      now.getHours() > 9 || (now.getHours() === 9 && now.getMinutes() > 15);
-    const lateMinutes = isLate
-      ? (now.getHours() - 9) * 60 + now.getMinutes()
-      : 0;
+    // Determine status & location using org/employee shift rules
+    const effectiveShift = await getEffectiveShiftForUser(orgId, userId, today);
+    const { lateMinutes, isLate, isHalfDay } = evaluateCheckInTiming(now, effectiveShift);
 
     let punchStatus = "present";
     let locationName = matchedBranch?.name || "Office Geofence Verified";
     const isOutsideGeofence = !isInGeofence;
+    const approvalStatus = isOutsideGeofence ? "pending" : "approved";
 
-    if (!isInGeofence) {
+    if (isOutsideGeofence) {
       punchStatus = "remote";
       const distKm = (nearestDistance / 1000).toFixed(1);
-      locationName = `Remote (${distKm}km from ${nearestBranch?.name || "Office"})`;
+      locationName = body.address?.trim()
+        ? `${body.address.trim()} (Outsite)`
+        : `Outsite (${distKm}km from ${nearestBranch?.name || "Office"})`;
+    } else if (isHalfDay) {
+      punchStatus = "half_day";
     } else if (isLate) {
       punchStatus = "late";
     }
@@ -307,7 +679,35 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       body.notes ||
       (isOutsideGeofence ? "Remote Check-In" : null);
 
-    // 1. Immutable Raw Punch Audit Log
+    // 1. Guard against duplicate check-in
+    const [existing] = await db
+      .select()
+      .from(attendanceRecords)
+      .where(
+        and(
+          eq(attendanceRecords.userId, userId),
+          eq(attendanceRecords.date, today),
+        ),
+      )
+      .limit(1);
+
+    if (existing?.clockInTime && !existing.clockOutTime) {
+      return reply.status(400).send({
+        statusCode: 400,
+        error: "Bad Request",
+        message: `You are already checked in for today at ${formatTimeString(existing.clockInTime)}. Please check out when your shift ends.`,
+      });
+    }
+
+    if (existing?.clockInTime && existing.clockOutTime) {
+      return reply.status(400).send({
+        statusCode: 400,
+        error: "Bad Request",
+        message: `Attendance for today has already been completed (Checked out at ${formatTimeString(existing.clockOutTime)}).`,
+      });
+    }
+
+    // 2. Immutable Raw Punch Audit Log
     await db.insert(attendancePunches).values({
       orgId: orgId || null,
       userId,
@@ -321,21 +721,11 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       isOutsideGeofence,
       isMockLocation: false,
       deviceId: body.deviceId || null,
+      address: body.address?.trim() || null,
       note,
     });
 
-    // 2. Daily Summary Record
-    const [existing] = await db
-      .select()
-      .from(attendanceRecords)
-      .where(
-        and(
-          eq(attendanceRecords.userId, userId),
-          eq(attendanceRecords.date, today),
-        ),
-      )
-      .limit(1);
-
+    // 3. Daily Summary Record
     let record;
     if (existing) {
       const [updated] = await db
@@ -343,6 +733,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
         .set({
           clockInTime: timeStr,
           status: punchStatus,
+          approvalStatus,
           lateMinutes,
           latitude: body.latitude?.toString(),
           longitude: body.longitude?.toString(),
@@ -366,6 +757,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
           date: today,
           clockInTime: timeStr,
           status: punchStatus,
+          approvalStatus,
           lateMinutes,
           workMinutes: 0,
           latitude: body.latitude?.toString(),
@@ -385,11 +777,15 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       date: record.date,
       checkInTime: formatTimeString(record.clockInTime),
       status:
-        record.status === "late"
-          ? "Late"
-          : record.status === "remote"
-            ? "Remote"
-            : "Present",
+        record.status === "half_day"
+          ? "HalfDay"
+          : record.status === "late"
+            ? "Late"
+            : record.status === "remote"
+              ? "Remote"
+              : "Present",
+      approvalStatus: record.approvalStatus,
+      lateMinutes: record.lateMinutes || 0,
       workHours: 0,
       locationName: record.locationName,
       isOutsideGeofence,
@@ -403,6 +799,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       latitude: number;
       longitude: number;
       deviceId?: string;
+      isMockLocation?: boolean;
+      address?: string;
       isRemoteConfirmed?: boolean;
       remoteReason?: string;
       notes?: string;
@@ -415,6 +813,28 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(
       now.getMinutes(),
     ).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
+
+    if (body.isMockLocation) {
+      await db.insert(attendanceAuditLogs).values({
+        orgId: orgId || null,
+        actorId: userId,
+        targetUserId: userId,
+        action: "MOCK_GPS_BLOCKED",
+        severity: "critical",
+        comment: `Fake GPS / Mock Location blocked on check-out (${body.latitude ?? "?"}, ${body.longitude ?? "?"})`,
+        metadata: JSON.stringify({
+          punchType: "check_out",
+          latitude: body.latitude,
+          longitude: body.longitude,
+          deviceId: body.deviceId || null,
+        }),
+      });
+      return reply.status(403).send({
+        statusCode: 403,
+        error: "Forbidden",
+        message: "Mock Location / Fake GPS detected. Check-out is blocked and this incident has been logged.",
+      });
+    }
 
     // Load active branches
     const branches = orgId
@@ -480,7 +900,35 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       body.notes ||
       (isOutsideGeofence ? "Remote Check-Out" : null);
 
-    // 1. Immutable Raw Punch Audit Log
+    // 1. Guard against invalid check-out
+    const [existing] = await db
+      .select()
+      .from(attendanceRecords)
+      .where(
+        and(
+          eq(attendanceRecords.userId, userId),
+          eq(attendanceRecords.date, today),
+        ),
+      )
+      .limit(1);
+
+    if (!existing || !existing.clockInTime) {
+      return reply.status(400).send({
+        statusCode: 400,
+        error: "Bad Request",
+        message: "Cannot check out without an active check-in record for today.",
+      });
+    }
+
+    if (existing.clockOutTime) {
+      return reply.status(400).send({
+        statusCode: 400,
+        error: "Bad Request",
+        message: `You have already checked out for today at ${formatTimeString(existing.clockOutTime)}.`,
+      });
+    }
+
+    // 2. Immutable Raw Punch Audit Log
     await db.insert(attendancePunches).values({
       orgId: orgId || null,
       userId,
@@ -496,55 +944,25 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       note,
     });
 
-    // 2. Daily Summary Record
-    const [existing] = await db
-      .select()
-      .from(attendanceRecords)
-      .where(
-        and(
-          eq(attendanceRecords.userId, userId),
-          eq(attendanceRecords.date, today),
-        ),
-      )
-      .limit(1);
-
+    // 3. Daily Summary Record
     let workMinutes = 480; // default 8h
-    if (existing?.clockInTime) {
+    if (existing.clockInTime) {
       const [inH, inM] = existing.clockInTime.split(":").map(Number);
       const totalIn = inH * 60 + inM;
       const totalOut = now.getHours() * 60 + now.getMinutes();
       workMinutes = Math.max(0, totalOut - totalIn);
     }
 
-    let record;
-    if (existing) {
-      const [updated] = await db
-        .update(attendanceRecords)
-        .set({
-          clockOutTime: timeStr,
-          workMinutes,
-          updatedAt: new Date(),
-        })
-        .where(eq(attendanceRecords.id, existing.id))
-        .returning();
-      record = updated;
-    } else {
-      const [created] = await db
-        .insert(attendanceRecords)
-        .values({
-          orgId: orgId || null,
-          userId,
-          branchId: matchedBranch?.id || nearestBranch?.id || null,
-          date: today,
-          clockOutTime: timeStr,
-          workMinutes,
-          status: isOutsideGeofence ? "remote" : "present",
-          locationName: matchedBranch?.name || "Office Location",
-          note,
-        })
-        .returning();
-      record = created;
-    }
+    const [updated] = await db
+      .update(attendanceRecords)
+      .set({
+        clockOutTime: timeStr,
+        workMinutes,
+        updatedAt: new Date(),
+      })
+      .where(eq(attendanceRecords.id, existing.id))
+      .returning();
+    const record = updated;
 
     return reply.send({
       id: record.id,
@@ -648,7 +1066,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
   // 7. Get Pending Regularization Requests (Manager/HR/Admin)
   app.get(
     "/regularize/pending",
-    { preHandler: [authorize(["admin", "hr", "manager", "c_level"])] },
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "manager", "c_level"], ["attendance:approve", "attendance:manage"])] },
     async (request, reply) => {
       const orgId = request.user.orgId;
       const callerRole = request.user.role;
@@ -692,7 +1110,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
   // 8. Review Regularization Request (Atomic Multi-Table Mutation)
   app.put(
     "/regularize/:id/review",
-    { preHandler: [authorize(["admin", "hr", "manager", "c_level"])] },
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "manager", "c_level"], ["attendance:approve"])] },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const { status, comment } = request.body as {
@@ -852,7 +1270,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     };
   }>(
     "/proxy-punch",
-    { preHandler: [authorize(["admin", "hr", "manager", "c_level"])] },
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "manager", "c_level"], ["attendance:approve", "attendance:manage"])] },
     async (request, reply) => {
       const caller = request.user;
       const body = request.body;
@@ -1091,6 +1509,371 @@ export const attendanceRoutes: FastifyPluginAsync = async (
           workHours: Number(((result.record.workMinutes || 0) / 60).toFixed(1)),
           isRegularized: result.record.isRegularized,
         },
+      });
+    },
+  );
+
+  // 10. Outsite Duty Pending Approvals (Line Manager / HR)
+  app.get(
+    "/outsite/pending",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "manager", "c_level"], ["attendance:approve"])] },
+    async (request, reply) => {
+      const callerId = request.user.userId;
+      const callerRole = request.user.role?.toLowerCase();
+      const orgId = request.user.orgId;
+
+      const rows = await db
+        .select({
+          id: attendanceRecords.id,
+          userId: attendanceRecords.userId,
+          employeeName: users.name,
+          employeeCode: users.employeeCode,
+          departmentName: users.departmentName,
+          date: attendanceRecords.date,
+          clockInTime: attendanceRecords.clockInTime,
+          clockOutTime: attendanceRecords.clockOutTime,
+          latitude: attendanceRecords.latitude,
+          longitude: attendanceRecords.longitude,
+          locationName: attendanceRecords.locationName,
+          note: attendanceRecords.note,
+          approvalStatus: attendanceRecords.approvalStatus,
+        })
+        .from(attendanceRecords)
+        .innerJoin(users, eq(attendanceRecords.userId, users.id))
+        .where(
+          and(
+            orgId ? eq(attendanceRecords.orgId, orgId) : undefined,
+            eq(attendanceRecords.status, "remote"),
+            eq(attendanceRecords.approvalStatus, "pending"),
+            callerRole === "manager" ? eq(users.managerId, callerId) : undefined,
+          ),
+        )
+        .orderBy(desc(attendanceRecords.date));
+
+      return reply.send(
+        rows.map((r) => ({
+          ...r,
+          clockInTime: formatTimeString(r.clockInTime) || null,
+          clockOutTime: formatTimeString(r.clockOutTime) || null,
+        })),
+      );
+    },
+  );
+
+  // 11. Review Outsite Duty Request (Approve / Reject)
+  app.put<{
+    Params: { id: string };
+    Body: { status: "approved" | "rejected"; comment?: string };
+  }>(
+    "/outsite/:id/review",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "manager", "c_level"], ["attendance:approve"])] },
+    async (request, reply) => {
+      const { id } = request.params;
+      const { status, comment } = request.body || {};
+      const approverId = request.user.userId;
+      const approverRole = request.user.role?.toLowerCase();
+      const orgId = request.user.orgId;
+
+      if (!status || !["approved", "rejected"].includes(status)) {
+        return reply.status(400).send({ message: "Status must be 'approved' or 'rejected'" });
+      }
+
+      const [existing] = await db
+        .select({
+          record: attendanceRecords,
+          managerId: users.managerId,
+          employeeName: users.name,
+        })
+        .from(attendanceRecords)
+        .innerJoin(users, eq(attendanceRecords.userId, users.id))
+        .where(
+          and(
+            eq(attendanceRecords.id, id),
+            orgId ? eq(attendanceRecords.orgId, orgId) : undefined,
+          ),
+        )
+        .limit(1);
+
+      if (!existing) {
+        return reply.status(404).send({ message: "Outsite attendance record not found" });
+      }
+
+      if (approverRole === "manager" && existing.managerId !== approverId) {
+        return reply.status(403).send({
+          message: "You can only review outsite requests for your direct team members.",
+        });
+      }
+
+      const updated = await db.transaction(async (tx) => {
+        const [row] = await tx
+          .update(attendanceRecords)
+          .set({
+            approvalStatus: status,
+            approvedBy: approverId,
+            approvedAt: new Date(),
+            approvalComment: comment?.trim() || null,
+            updatedAt: new Date(),
+          })
+          .where(eq(attendanceRecords.id, id))
+          .returning();
+
+        await tx.insert(attendanceAuditLogs).values({
+          orgId: orgId || null,
+          actorId: approverId,
+          targetUserId: existing.record.userId,
+          action: status === "approved" ? "OUTSITE_APPROVED" : "OUTSITE_REJECTED",
+          severity: status === "rejected" ? "warning" : "info",
+          comment:
+            comment?.trim() ||
+            `Outsite duty on ${existing.record.date} for ${existing.employeeName} ${status}`,
+        });
+
+        return row;
+      });
+
+      if (orgId) {
+        await queueService
+          .enqueue({
+            orgId,
+            recipientUserIds: [existing.record.userId],
+            title: `Outsite Duty ${status === "approved" ? "Approved" : "Rejected"}`,
+            body:
+              comment?.trim() ||
+              `Your outsite duty on ${existing.record.date} has been ${status}.`,
+            category: "approvals",
+            data: { type: "outsite_review", recordId: id, status },
+          })
+          .catch(() => {});
+      }
+
+      return reply.send({
+        message: `Outsite duty ${status}`,
+        record: updated,
+      });
+    },
+  );
+
+  // 12. Daily Attendance Logs & Real-time Counts (HR / Admin / Manager)
+  app.get<{ Querystring: { date?: string } }>(
+    "/daily-logs",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "manager", "finance", "c_level"], ["attendance:view"])] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "Organization ID is required" });
+      }
+      const targetDate = request.query.date || new Date().toISOString().split("T")[0];
+
+      const [activeEmployees, dayRecords, approvedLeaves] = await Promise.all([
+        db
+          .select({
+            id: users.id,
+            name: users.name,
+            employeeCode: users.employeeCode,
+            departmentName: users.departmentName,
+            designation: users.designation,
+          })
+          .from(users)
+          .where(and(eq(users.orgId, orgId), eq(users.active, true))),
+        db
+          .select()
+          .from(attendanceRecords)
+          .where(and(eq(attendanceRecords.orgId, orgId), eq(attendanceRecords.date, targetDate))),
+        db
+          .select({ userId: leaveRequests.userId })
+          .from(leaveRequests)
+          .where(
+            and(
+              eq(leaveRequests.orgId, orgId),
+              eq(leaveRequests.status, "approved"),
+              lte(leaveRequests.startDate, targetDate),
+              gte(leaveRequests.endDate, targetDate),
+            ),
+          ),
+      ]);
+
+      const recordMap = new Map(dayRecords.map((r) => [r.userId, r]));
+      const leaveSet = new Set(approvedLeaves.map((l) => l.userId));
+
+      let present = 0;
+      let late = 0;
+      let outsite = 0;
+      let onLeave = 0;
+      let absent = 0;
+
+      const logs = activeEmployees.map((emp) => {
+        const rec = recordMap.get(emp.id);
+        let effectiveStatus = "absent";
+        if (rec) {
+          effectiveStatus = rec.status;
+          if (rec.status === "remote") outsite++;
+          else if (rec.status === "late" || rec.status === "half_day") late++;
+          else if (rec.status === "on_leave") onLeave++;
+          else present++;
+        } else if (leaveSet.has(emp.id)) {
+          effectiveStatus = "on_leave";
+          onLeave++;
+        } else {
+          absent++;
+        }
+
+        return {
+          userId: emp.id,
+          employeeCode: emp.employeeCode,
+          employeeName: emp.name,
+          departmentName: emp.departmentName || "General",
+          designation: emp.designation || "Staff",
+          recordId: rec?.id || null,
+          date: targetDate,
+          status: effectiveStatus,
+          approvalStatus: rec?.approvalStatus || null,
+          clockInTime: formatTimeString(rec?.clockInTime) || null,
+          clockOutTime: formatTimeString(rec?.clockOutTime) || null,
+          rawClockIn: rec?.clockInTime || null,
+          rawClockOut: rec?.clockOutTime || null,
+          workHours: rec ? Number(((rec.workMinutes || 0) / 60).toFixed(1)) : 0,
+          lateMinutes: rec?.lateMinutes || 0,
+          latitude: rec?.latitude ? parseFloat(rec.latitude) : null,
+          longitude: rec?.longitude ? parseFloat(rec.longitude) : null,
+          locationName: rec?.locationName || null,
+          source: rec?.source || null,
+          isRegularized: rec?.isRegularized || false,
+          regularizeReason: rec?.regularizeReason || null,
+          note: rec?.note || null,
+        };
+      });
+
+      return reply.send({
+        date: targetDate,
+        counts: {
+          total: activeEmployees.length,
+          present,
+          late,
+          outsite,
+          onLeave,
+          absent,
+        },
+        logs,
+      });
+    },
+  );
+
+  // 13. HR Manual Override (Add / Edit attendance log with mandatory reason & audit trail)
+  app.post<{
+    Body: {
+      userId: string;
+      date: string;
+      clockInTime?: string;
+      clockOutTime?: string;
+      status?: "present" | "late" | "half_day" | "remote" | "absent" | "on_leave";
+      reason: string;
+    };
+  }>(
+    "/manual-override",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["attendance:manage"])] },
+    async (request, reply) => {
+      const callerId = request.user.userId;
+      const orgId = request.user.orgId;
+      const body = request.body || {};
+
+      if (!body.userId || !body.date || !body.reason?.trim()) {
+        return reply.status(400).send({
+          message: "userId, date, and a mandatory reason note are required",
+        });
+      }
+
+      const normalizeTime = (t?: string) => {
+        if (!t) return null;
+        return t.length === 5 ? `${t}:00` : t;
+      };
+
+      const clockIn = normalizeTime(body.clockInTime);
+      const clockOut = normalizeTime(body.clockOutTime);
+      let workMinutes = 0;
+      if (clockIn && clockOut) {
+        const [inH, inM] = clockIn.split(":").map(Number);
+        const [outH, outM] = clockOut.split(":").map(Number);
+        workMinutes = Math.max(0, (outH * 60 + outM) - (inH * 60 + inM));
+      }
+
+      const [targetUser] = await db
+        .select({ id: users.id, name: users.name })
+        .from(users)
+        .where(and(eq(users.id, body.userId), orgId ? eq(users.orgId, orgId) : undefined))
+        .limit(1);
+
+      if (!targetUser) {
+        return reply.status(404).send({ message: "Employee not found" });
+      }
+
+      const result = await db.transaction(async (tx) => {
+        const [existing] = await tx
+          .select()
+          .from(attendanceRecords)
+          .where(and(eq(attendanceRecords.userId, body.userId), eq(attendanceRecords.date, body.date)))
+          .limit(1);
+
+        let record;
+        if (existing) {
+          const [updated] = await tx
+            .update(attendanceRecords)
+            .set({
+              clockInTime: clockIn ?? existing.clockInTime,
+              clockOutTime: clockOut ?? existing.clockOutTime,
+              status: body.status ?? existing.status,
+              workMinutes: clockIn && clockOut ? workMinutes : existing.workMinutes,
+              source: "manual",
+              isRegularized: true,
+              regularizedBy: callerId,
+              regularizeReason: body.reason.trim(),
+              updatedAt: new Date(),
+            })
+            .where(eq(attendanceRecords.id, existing.id))
+            .returning();
+          record = updated;
+        } else {
+          const [created] = await tx
+            .insert(attendanceRecords)
+            .values({
+              orgId: orgId || null,
+              userId: body.userId,
+              date: body.date,
+              clockInTime: clockIn,
+              clockOutTime: clockOut,
+              status: body.status || "present",
+              workMinutes,
+              locationName: "HR Manual Override",
+              source: "manual",
+              approvalStatus: "approved",
+              isRegularized: true,
+              regularizedBy: callerId,
+              regularizeReason: body.reason.trim(),
+            })
+            .returning();
+          record = created;
+        }
+
+        await tx.insert(attendanceAuditLogs).values({
+          orgId: orgId || null,
+          actorId: callerId,
+          targetUserId: body.userId,
+          action: "MANUAL_ATTENDANCE_OVERRIDE",
+          severity: "warning",
+          comment: `HR manual override for ${targetUser.name} (${body.date}): ${body.reason.trim()}`,
+          metadata: JSON.stringify({
+            date: body.date,
+            clockInTime: clockIn,
+            clockOutTime: clockOut,
+            status: body.status || record.status,
+          }),
+        });
+
+        return record;
+      });
+
+      return reply.send({
+        message: `Attendance log updated for ${targetUser.name}`,
+        record: result,
       });
     },
   );

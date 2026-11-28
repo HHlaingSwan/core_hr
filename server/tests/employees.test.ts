@@ -51,12 +51,12 @@ describe('Employees API Integration Pipeline', () => {
     expect(body.employees.length).toBeGreaterThan(0);
   });
 
-  it('Step 3: GET /api/employees with query params ?search=Edward&role=admin filters correctly', async () => {
+  it('Step 3: GET /api/employees with query params ?search=Nandar&role=admin filters correctly', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/employees',
       query: {
-        search: 'Edward',
+        search: 'Nandar',
         role: 'admin',
       },
       headers: {
@@ -67,7 +67,7 @@ describe('Employees API Integration Pipeline', () => {
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body.count).toBeGreaterThan(0);
-    expect(body.employees[0].name).toContain('Edward');
+    expect(body.employees[0].name).toContain('Nandar');
     expect(body.employees[0].role).toBe('admin');
   });
 

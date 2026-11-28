@@ -41,6 +41,9 @@ export const shifts = pgTable("shifts", {
   startTime: time("start_time").notNull(), // e.g. "09:00:00"
   endTime: time("end_time").notNull(), // e.g. "17:00:00"
   gracePeriodMinutes: integer("grace_period_minutes").default(15).notNull(),
+  halfDayThresholdMinutes: integer("half_day_threshold_minutes").default(120).notNull(),
+  workingDays: text("working_days").array().default(["mon", "tue", "wed", "thu", "fri"]).notNull(),
+  isDefault: boolean("is_default").default(false).notNull(),
   breakMinutes: integer("break_minutes").default(60).notNull(),
 });
 
@@ -75,6 +78,7 @@ export const attendancePunches = pgTable(
     isMockLocation: boolean("is_mock_location").default(false).notNull(),
     deviceId: text("device_id"),
     photoUrl: text("photo_url"),
+    address: text("address"),
     note: text("note"), // Remote reason or remark from employee
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
@@ -108,6 +112,10 @@ export const attendanceRecords = pgTable(
     deviceId: text("device_id"),
     ipAddress: text("ip_address"),
     source: text("source").default("mobile_geo"), // 'mobile_geo' | 'web_geo' | 'biometric' | 'ip_office' | 'manual'
+    approvalStatus: text("approval_status").default("approved").notNull(), // 'pending' | 'approved' | 'rejected'
+    approvedBy: uuid("approved_by").references(() => users.id, { onDelete: "set null" }),
+    approvedAt: timestamp("approved_at"),
+    approvalComment: text("approval_comment"),
     isRegularized: boolean("is_regularized").default(false).notNull(),
     regularizedBy: uuid("regularized_by").references(() => users.id),
     regularizeReason: text("regularize_reason"),
@@ -186,6 +194,24 @@ export const attendanceRegularizations = pgTable(
     index("idx_att_reg_user").on(table.userId),
     index("idx_att_reg_org_status").on(table.orgId, table.status),
     index("idx_att_reg_date").on(table.date),
+  ]
+);
+
+export const attendanceAuditLogs = pgTable(
+  "attendance_audit_logs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    orgId: uuid("org_id").references(() => organizations.id, { onDelete: "cascade" }),
+    actorId: uuid("actor_id").references(() => users.id, { onDelete: "set null" }),
+    targetUserId: uuid("target_user_id").references(() => users.id, { onDelete: "set null" }),
+    action: text("action").notNull(), // 'MOCK_GPS_BLOCKED' | 'MANUAL_ATTENDANCE_OVERRIDE' | 'OUTSITE_APPROVED' | 'OUTSITE_REJECTED'
+    severity: text("severity").default("info").notNull(), // 'info' | 'warning' | 'critical'
+    comment: text("comment"),
+    metadata: text("metadata"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("idx_att_audit_org_time").on(table.orgId, table.createdAt),
   ]
 );
 

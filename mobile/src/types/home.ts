@@ -8,6 +8,7 @@ export interface JuniorLeave {
   startDate: string;
   endDate: string;
   days: number;
+  remainingBalance?: number | null;
   reason: string;
   status: "Pending" | "Approved" | "Declined";
   managerComment?: string;
@@ -49,6 +50,9 @@ export interface TeamMemberPresence {
   gender?: "Male" | "Female" | "Other";
   maritalStatus?: "Single" | "Married" | "Other";
   // Contact Details
+  employeeCode?: string;
+  branchId?: string;
+  branchName?: string;
   phone?: string;
   email?: string;
   address?: string;

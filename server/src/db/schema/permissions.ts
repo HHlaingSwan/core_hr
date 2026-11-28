@@ -73,3 +73,27 @@ export const rolePermissionsRelations = relations(rolePermissions, ({ one }) => 
 }));
 
 export const permissionsRelations = relations(permissions, () => ({}));
+
+export const moduleAccessRules = pgTable(
+  "module_access_rules",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    orgId: uuid("org_id").references(() => organizations.id, { onDelete: "cascade" }),
+    moduleKey: text("module_key").notNull(),
+    mode: text("mode").notNull().default("gated"), // 'platform' | 'baseline' | 'gated' | 'disabled'
+    requiredPermissions: text("required_permissions").array().notNull().default([]),
+    matchMode: text("match_mode").notNull().default("any"), // 'any' | 'all'
+    fallbackRoles: text("fallback_roles").array().notNull().default([]),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("idx_module_access_org_key").on(table.orgId, table.moduleKey),
+  ]
+);
+
+export const moduleAccessRulesRelations = relations(moduleAccessRules, ({ one }) => ({
+  organization: one(organizations, {
+    fields: [moduleAccessRules.orgId],
+    references: [organizations.id],
+  }),
+}));

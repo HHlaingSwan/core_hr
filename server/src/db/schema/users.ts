@@ -7,6 +7,7 @@ import {
   integer,
   timestamp,
   date,
+  jsonb,
   index,
 } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
@@ -54,15 +55,31 @@ export const users = pgTable(
     designation: text("designation"),
     managerId: uuid("manager_id"),
     managerName: text("manager_name"),
-    employmentType: text("employment_type").default("Permanent"),
+    employmentType: text("employment_type").default("Full-time"),
+    employmentStatus: text("employment_status").default("active").notNull(), // 'active' | 'resigned' | 'terminated'
     startDate: date("start_date"),
+    probationEndDate: date("probation_end_date"),
+    dateOfBirth: date("date_of_birth"),
+    gender: text("gender"),
+    maritalStatus: text("marital_status"),
+    personalEmail: text("personal_email"),
+    currentAddress: text("current_address"),
+    emergencyContactName: text("emergency_contact_name"),
+    emergencyContactRelationship: text("emergency_contact_relationship"),
+    emergencyContactPhone: text("emergency_contact_phone"),
     nrcNumber: text("nrc_number"),
     ssbNumber: text("ssb_number"),
     taxNumber: text("tax_number"),
     bankName: text("bank_name"),
+    bankAccountHolderName: text("bank_account_holder_name"),
     bankAccountNumber: text("bank_account_number"),
     baseSalary: numeric("base_salary", { precision: 12, scale: 2 }).default("0"),
     allowances: numeric("allowances", { precision: 12, scale: 2 }).default("0"),
+    allowanceBreakdown: jsonb("allowance_breakdown").$type<{
+      transport?: number;
+      meal?: number;
+      other?: number;
+    }>(),
     hourlyRate: numeric("hourly_rate", { precision: 12, scale: 2 }).default("0"),
     active: boolean("active").default(true).notNull(),
     permissions: text("permissions").array(),

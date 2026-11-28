@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "772570060541",
+    "project_id": "elite-garden-464403-i7",
+    "storage_bucket": "elite-garden-464403-i7.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:772570060541:android:d965b836b9ebb6f22f5094",
+        "android_client_info": {
+          "package_name": "com.omnihr.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCEUVKDvYc7V3JlkfCHDFFIceDh9tnxUZY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

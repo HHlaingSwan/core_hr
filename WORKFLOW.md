@@ -59,7 +59,7 @@
 
 ## 3. Database Design System
 
-The database architecture comprises 28 tables organized into 10 modular relational schema domains:
+The database architecture comprises 30 tables organized into 11 modular relational schema domains:
 
 ```mermaid
 erDiagram
@@ -73,6 +73,8 @@ erDiagram
     organizations ||--o{ pay_runs : generates
     organizations ||--o{ announcements : broadcasts
     organizations ||--o{ expense_claims : manages
+    organizations ||--o{ user_devices : maintains
+    organizations ||--o{ notifications : stores
 
     users ||--o{ refresh_tokens : owns
     users ||--o{ shift_assignments : scheduled
@@ -85,6 +87,8 @@ erDiagram
     users ||--o{ performance_reviews : evaluated
     users ||--o{ disciplinary_records : documented
     users ||--o{ final_settlements : cleared
+    users ||--o{ user_devices : registers
+    users ||--o{ notifications : receives
 
     roles ||--o{ role_permissions : assigns
     permissions ||--o{ role_permissions : categorizes
@@ -100,9 +104,9 @@ erDiagram
    - Platform SuperAdmin accounts operate with `org_id = null`.
 2. **Identity & Access Management (IAM)**:
    - `departments`: Hierarchical division with `parent_department_id` and `lead_id`.
-   - `users`: Core user entity containing hashed credentials, national IDs (`nrcNumber`, `ssbNumber`), salary metrics, line manager association (`manager_id`), assigned branch, and OCC `version`.
+   - `users`: Core user entity containing hashed credentials, `is_org_admin` master bypass, national IDs (`nrcNumber`, `ssbNumber`), salary metrics, line manager association (`manager_id`), assigned branch, and OCC `version`.
    - `refresh_tokens`: SHA-256 hashed refresh tokens with expiration and revocation flags.
-   - `roles`, `permissions`, `role_permissions`: Granular Role-Based Access Control matrix.
+   - `roles`, `permissions`, `role_permissions`: Granular 8-tier Role-Based Access Control matrix.
 3. **Attendance & Spatial Logistics**:
    - `office_locations`: GPS coordinates (`latitude`, `longitude`), circular geofence boundary (`radius_meters`), and activation flags.
    - `shifts` & `shift_assignments`: Shift start/end times, grace period minutes (default: 15 min), and break allocations.
@@ -129,8 +133,14 @@ erDiagram
    - `performance_reviews`: Quarterly KPI scoring, ratings, feedback, and bonus multipliers.
    - `disciplinary_records`: Incident tracking with severity levels (verbal warning through final warning).
    - `final_settlements`: Offboarding severance, unused leave encashment, outstanding loan deductions, and net clearance in MMK.
-9. **Enterprise Resilience**:
+9. **Enterprise Resilience & Idempotency**:
    - `idempotency_records`: Request deduplication cache storing response body and status code keyed by `(key, user_id)` with TTL.
+10. **Compliance & Security Audit Logs**:
+   - `audit_logs`: Tamper-evident ledger capturing actor IDs, mutation actions (`PUNCH`, `LEAVE_APPROVE`, `PAYROLL_DISBURSE`), entity diffs, IP addresses, and user-agent metadata.
+11. **Push Notifications, Device Registry & Redis Caching**:
+   - `user_devices`: Multi-device push notification tokens (Expo push tokens, iOS/Android/Web platform, device model name, active status, last active timestamp).
+   - `notifications`: Durable in-app notification ledger with categories (`approvals`, `payroll`, `announcements`, `attendance`, `claims`, `general`), rich JSON metadata, read/unread states, and acknowledgment timestamps.
+   - Redis Cache (`omni_hr_redis:6379`) & BullMQ queue (`notifications-queue`): Async offloading of push notification delivery with auto-retry and concurrency control.
 
 ---
 
@@ -466,6 +476,60 @@ sequenceDiagram
    - Auto-generates initial administrative temporary password.
 3. **Tenant Suspension & Token Invalidation**:
    - When an organization is suspended via `PATCH /api/platform/organizations/:id/status`, the server immediately invalidates and deletes all active `refresh_tokens` for every user within that organization, terminating active sessions immediately.
+
+---
+
+### Flow 11: Push Notifications & Asynchronous Background Queue (Dual-Mode)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Caller as Mobile / Web / System Event
+    participant API as Fastify Server
+    participant DB as PostgreSQL Database
+    participant Redis as BullMQ Queue (Redis)
+    participant Worker as Background Queue Worker
+    participant Expo as Expo Push Service
+    actor Device as Employee Device
+
+    Caller->>API: Trigger Push Notification (e.g. Leave Decision, New Directive)
+    alt Persist Mode (persist: true - Durable Official Inbox Record)
+        API->>DB: 1. Insert notification into notifications table (is_read: false)
+    else Ephemeral Mode (persist: false - Realtime Alert / Coworker Banter)
+        Note over API: Bypasses notifications table (zero DB write overhead)
+    end
+
+    API->>Redis: Enqueue job to 'notifications-queue' (sub-millisecond non-blocking)
+    API-->>Caller: HTTP 202 Accepted / 200 OK (<10ms response time)
+
+    Note over Worker,Redis: Asynchronous Background Execution (Isolated Worker Loop)
+    Worker->>Redis: Pops pending notification job
+    Worker->>DB: Queries active device tokens from user_devices WHERE user_id = targetUserId
+    alt Active devices registered
+        Worker->>Worker: Batches tokens into chunks (up to 100 per request)
+        Worker->>Expo: POST https://exp.host/--/api/v2/push/send
+        Expo->>Device: Dispatches native APNs (iOS) / FCM (Android) banner
+        Expo-->>Worker: Returns delivery status receipts & ticket IDs
+        opt Device Token Expired (DeviceNotRegistered)
+            Worker->>DB: UPDATE user_devices SET is_active = false
+        end
+    else No devices registered
+        Note over Worker: Notification safely retained in DB for in-app inbox display
+    end
+```
+
+#### Dual-Mode Push Architecture Guarantees:
+1. **Durable vs Ephemeral Branching**:
+   - **`persist: true` (Official Audited Records)**: Used for leave approvals, payslip disbursements, corporate directives, and formal notices. Writes a row into PostgreSQL `notifications` table so the employee can review it permanently inside the Mobile ESS **Inbox**.
+   - **`persist: false` (Zero-Storage Ephemeral Alerts)**: Used for transient alerts, live chat / coworker banter, or presence notifications. Bypasses the database ledger completely, drastically reducing PostgreSQL table bloat while still delivering instant mobile device banners.
+2. **Sub-Millisecond Non-Blocking Ingestion**:
+   - The Fastify HTTP handler offloads the notification payload to **BullMQ** on Redis (`omni_hr_redis:6379`) in $<10\text{ms}$.
+   - Fastify returns `HTTP 202 Accepted` immediately without waiting for outbound HTTPS requests to Apple Push Notification service (APNs), Firebase Cloud Messaging (FCM), or Expo Push gateways.
+3. **Decoupled Background Worker Execution**:
+   - The queue worker runs asynchronously, automatically batching tokens into chunks ($\le 100$ per HTTP request) to comply with Expo API limits.
+   - Includes automatic exponential backoff retry on transient network failures or rate limits.
+4. **Self-Healing Device Token Lifecycle**:
+   - When Expo responds with error code `DeviceNotRegistered` (e.g., app uninstalled or push permission revoked), the worker automatically updates `user_devices` to mark `isActive = false`, preventing future wasted network dispatches.
 
 ---
 

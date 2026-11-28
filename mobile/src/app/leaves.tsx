@@ -24,7 +24,6 @@ import {
   Coffee,
   CalendarOff,
   Users,
-  Inbox,
 } from "lucide-react-native";
 
 import { ThemeConfig } from "../constants/theme";

@@ -134,6 +134,7 @@ export class PushService {
     const pushMessages: ExpoPushMessage[] = activeDevices.map((d) => ({
       to: d.token,
       sound: "default",
+      channelId: "default",
       title,
       body,
       data: {

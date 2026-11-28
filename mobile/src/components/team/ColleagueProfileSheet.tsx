@@ -10,6 +10,8 @@ import {
   PanResponder,
   useWindowDimensions,
   Platform,
+  Pressable,
+  Linking,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
@@ -23,6 +25,7 @@ import {
   Building,
   Clock,
   Calendar,
+  MessageSquare,
 } from "lucide-react-native";
 import type { TeamMemberPresence } from "../../types/home";
 
@@ -328,6 +331,51 @@ export function ColleagueProfileSheet({
                 >
                   {statusBadge.label}
                 </Text>
+              </View>
+            )}
+
+            {/* ONE-TAP CONTACT ACTIONS (Call, Message, Email) */}
+            {(member?.phone || member?.email) && (
+              <View className="flex-row items-center gap-2.5">
+                {member?.phone && (
+                  <Pressable
+                    onPress={() => {
+                      const clean = member.phone!.replace(/[^\d+]/g, "");
+                      Linking.openURL(`tel:${clean}`).catch(() => {});
+                    }}
+                    className="flex-1 flex-row items-center justify-center gap-2 py-3 rounded-2xl bg-brand-primary active:opacity-80"
+                  >
+                    <Phone size={15} color="#FFFFFF" />
+                    <Text className="text-xs font-bold text-white">Call</Text>
+                  </Pressable>
+                )}
+                {member?.phone && (
+                  <Pressable
+                    onPress={() => {
+                      const clean = member.phone!.replace(/[^\d+]/g, "");
+                      Linking.openURL(`sms:${clean}`).catch(() => {});
+                    }}
+                    className="flex-1 flex-row items-center justify-center gap-2 py-3 rounded-2xl bg-slate-100 border border-surface-border active:opacity-80"
+                  >
+                    <MessageSquare size={15} color="#0F172A" />
+                    <Text className="text-xs font-bold text-content-primary">
+                      Message
+                    </Text>
+                  </Pressable>
+                )}
+                {member?.email && (
+                  <Pressable
+                    onPress={() => {
+                      Linking.openURL(`mailto:${member.email}`).catch(() => {});
+                    }}
+                    className="flex-1 flex-row items-center justify-center gap-2 py-3 rounded-2xl bg-slate-100 border border-surface-border active:opacity-80"
+                  >
+                    <Mail size={15} color="#0F172A" />
+                    <Text className="text-xs font-bold text-content-primary">
+                      Email
+                    </Text>
+                  </Pressable>
+                )}
               </View>
             )}
 
