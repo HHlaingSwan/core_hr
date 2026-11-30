@@ -25,7 +25,7 @@ try {
 
 /**
  * Requests push notification permissions from the OS, obtains the
- * ExpoPushToken, and registers it with the Omni HR Fastify backend.
+ * ExpoPushToken, and registers it with the Work Hub Fastify backend.
  * Safely guarded for Expo Go on Android SDK 53+.
  */
 export async function registerForPushNotificationsAsync(): Promise<string | null> {
@@ -36,10 +36,10 @@ export async function registerForPushNotificationsAsync(): Promise<string | null
     if (Platform.OS === 'android') {
       try {
         await Notifications.setNotificationChannelAsync('default', {
-          name: 'Default Omni HR Channel',
+          name: 'Default Work Hub Channel',
           importance: Notifications.AndroidImportance.MAX,
           vibrationPattern: [0, 250, 250, 250],
-          lightColor: '#4F46E5',
+          lightColor: '#FF6700',
         });
       } catch (channelError) {
         // In Expo Go on Android SDK 53+, notification channels are disabled by the OS sandbox

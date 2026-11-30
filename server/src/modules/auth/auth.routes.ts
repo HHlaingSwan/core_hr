@@ -271,7 +271,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         statusCode: 403,
         error: "Forbidden",
         message:
-          "Web dashboard access is restricted to Managers, HR Specialists, and Administrators. Standard staff must use the Omni HR Mobile App.",
+          "Web dashboard access is restricted to Managers, HR Specialists, and Administrators. Standard staff must use the Work Hub Mobile App.",
       });
     }
 

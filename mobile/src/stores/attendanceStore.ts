@@ -233,11 +233,13 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
     const { isCheckedIn, isCompletedToday, offices } = get();
     if (isCompletedToday) return;
 
-    set({ isLocating: true });
+    set({ isLocating: true, error: null });
 
     let locInfo: PunchLocationInfo = DEFAULT_VERIFIED_LOCATION;
+    let locError: string | undefined;
     try {
       const locResult = await acquirePunchLocation(offices);
+      locError = locResult.error;
       locInfo = {
         locationLabel: locResult.locationLabel,
         address: locResult.streetAddress,
@@ -247,9 +249,18 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
         formattedDistance: locResult.geofence?.formattedDistance ?? null,
         coords: locResult.coords,
       };
-    } catch {}
+    } catch (err: any) {
+      locError = err?.message || "Failed to acquire GPS location.";
+    } finally {
+      set({ isLocating: false, lastLocation: locInfo });
+    }
 
-    set({ isLocating: false, lastLocation: locInfo });
+    if (!locInfo.coords) {
+      set({
+        error: locError || "Unable to acquire GPS location. Please enable Location services and try again.",
+      });
+      return;
+    }
 
     // Block Mock Location / Fake GPS and log to server audit
     if (locInfo.isMocked) {
@@ -312,7 +323,7 @@ export const useAttendanceStore = create<AttendanceState>((set, get) => ({
       }
     } else {
       // Attempting check-in
-      const coords = locInfo.coords || { latitude: 16.8236, longitude: 96.1309 };
+      const coords = locInfo.coords;
       try {
         const res = await attendanceApi.checkIn({
           latitude: coords.latitude,

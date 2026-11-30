@@ -16,7 +16,7 @@ async function seed() {
   });
   const db = drizzle(client, { schema });
 
-  console.log("Seeding Omni-HR local PostgreSQL database...");
+  console.log("Seeding Work Hub local PostgreSQL database...");
 
   // 1. Clear existing seed data safely in order of foreign key dependencies
   await db.delete(schema.notifications);
@@ -906,7 +906,7 @@ async function seed() {
   console.log("✓ Multi-tenant seed completed successfully!");
   console.log(`
 ===========================================================
-  OMNI-HR LOCAL DATABASE SEED CREDENTIALS
+  WORK HUB LOCAL DATABASE SEED CREDENTIALS
 ===========================================================
   PostgreSQL Port : 5432 (Localhost / Docker)
   Database        : omni_hr

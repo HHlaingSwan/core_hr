@@ -69,9 +69,12 @@ export function LoadingAnimation({
     [playAnimation],
   );
 
-  // Replay safely after screen fade transition settles
+  // Replay safely after screen fade transition settles without remounting native view
   useEffect(() => {
     if (!autoPlay) return;
+    if (replayKey > 0) {
+      animationRef.current?.reset();
+    }
     const rafId = requestAnimationFrame(() => {
       playAnimation();
     });
@@ -110,7 +113,6 @@ export function LoadingAnimation({
       ]}
     >
       <LottieView
-        key={replayKey}
         ref={animationRef}
         source={source}
         autoPlay={autoPlay}

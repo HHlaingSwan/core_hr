@@ -198,8 +198,8 @@ export function ColleagueProfileSheet({
     if (member.status === "remote") {
       return {
         label: `Remote · Active ${member.arrivalTime || "08:30"}`,
-        text: "text-blue-700",
-        dot: "bg-blue-500",
+        text: "text-[#4D4D4D]",
+        dot: "bg-[#4D4D4D]",
       };
     }
     if (member.status === "on_leave") {

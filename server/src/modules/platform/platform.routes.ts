@@ -90,7 +90,7 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
       orgCode,
       adminName,
       adminEmail,
-      adminPassword = "Password123!",
+      adminPassword,
       plan = "standard",
       maxEmployees = 50,
       taxId,
@@ -102,9 +102,9 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
       officeRadius,
     } = request.body || {};
 
-    if (!orgName || !orgCode || !adminEmail) {
+    if (!orgName || !orgCode || !adminEmail || !adminPassword || adminPassword.length < 8) {
       return reply.status(400).send({
-        message: "orgName, orgCode, and adminEmail are required",
+        message: "orgName, orgCode, adminEmail, and adminPassword (min 8 characters) are required",
       });
     }
 
@@ -132,7 +132,7 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
     }
 
     // Atomic tenant provisioning via Drizzle Transaction
-    const { org, adminUser, tempPassword } = await db.transaction(async (tx) => {
+    const { org, adminUser } = await db.transaction(async (tx) => {
       // 1. Create Organization
       const [newOrg] = await tx
         .insert(organizations)
@@ -184,12 +184,8 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
       const orgRolesMap = await seedOrgDefaultRoles(newOrg.id, tx);
       const orgAdminRoleId = orgRolesMap.get("org_admin") || null;
 
-      // 4. Create Tenant Org Admin User with Auto-Generated Temporary Password
-      const tempPassword =
-        adminPassword && adminPassword !== "Password123!"
-          ? adminPassword
-          : `Omni#${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
-      const passwordHash = await bcrypt.hash(tempPassword, 10);
+      // 4. Create Tenant Org Admin User with Explicit Password
+      const passwordHash = await bcrypt.hash(adminPassword, 10);
       const [newAdminUser] = await tx
         .insert(users)
         .values({
@@ -208,13 +204,13 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
           designation: "Organization Administrator",
           employmentType: "Permanent",
           active: true,
-          mustChangePassword: true,
-          tempPassword,
+          mustChangePassword: false,
+          tempPassword: null,
           permissions: [],
         })
         .returning();
 
-      return { org: newOrg, adminUser: newAdminUser, tempPassword };
+      return { org: newOrg, adminUser: newAdminUser };
     });
 
     return reply.status(201).send({
@@ -225,8 +221,7 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
         name: adminUser.name,
         email: adminUser.email,
         employeeCode: adminUser.employeeCode,
-        tempPassword,
-        mustChangePassword: true,
+        mustChangePassword: false,
       },
     });
   });
@@ -389,11 +384,19 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
     const { customPassword } = request.body || {};
 
     // Find the primary tenant admin for this organization
-    const [adminUser] = await db
+    let [adminUser] = await db
       .select()
       .from(users)
       .where(and(eq(users.orgId, id), eq(users.isOrgAdmin, true)))
       .limit(1);
+
+    if (!adminUser) {
+      [adminUser] = await db
+        .select()
+        .from(users)
+        .where(and(eq(users.orgId, id), eq(users.role, "admin")))
+        .limit(1);
+    }
 
     if (!adminUser) {
       return reply.status(404).send({ message: "No primary organization administrator found for this tenant" });
@@ -403,7 +406,7 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
     const temporaryPassword =
       customPassword && customPassword.length >= 8
         ? customPassword
-        : `OMNI-${crypto.randomBytes(4).toString("hex").toUpperCase()}!`;
+        : `WORKHUB-${crypto.randomBytes(4).toString("hex").toUpperCase()}!`;
 
     const passwordHash = await bcrypt.hash(temporaryPassword, 10);
 
@@ -422,6 +425,7 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
 
     return reply.send({
       message: "Organization administrator password successfully reset",
+      adminEmail: adminUser.email,
       adminUser: {
         id: adminUser.id,
         name: adminUser.name,

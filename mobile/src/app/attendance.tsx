@@ -252,7 +252,7 @@ export default function AttendanceScreen() {
                           item.status === "Active"
                             ? "bg-emerald-500"
                             : item.status === "Half Day"
-                              ? "bg-blue-500"
+                              ? "bg-[#4D4D4D]"
                               : "bg-purple-500"
                         }`}
                       />
@@ -261,7 +261,7 @@ export default function AttendanceScreen() {
                           item.status === "Active"
                             ? "text-emerald-600"
                             : item.status === "Half Day"
-                              ? "text-blue-600"
+                              ? "text-[#4D4D4D]"
                               : "text-purple-600"
                         }`}
                       >

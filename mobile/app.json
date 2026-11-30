@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Omni HR",
+    "name": "Work Hub",
     "slug": "mobile",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -11,14 +11,14 @@
       "bundleIdentifier": "com.omnihr.app",
       "icon": "./assets/expo.icon",
       "infoPlist": {
-        "NSFaceIDUsageDescription": "Allow Omni HR to use Face ID for quick and secure sign-in."
+        "NSFaceIDUsageDescription": "Allow Work Hub to use Face ID for quick and secure sign-in."
       }
     },
     "android": {
       "package": "com.omnihr.app",
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#FFF3EB",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
@@ -39,7 +39,7 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#208AEF",
+          "backgroundColor": "#FF6700",
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 76
         }
@@ -49,13 +49,13 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Allow Omni HR to access your location to verify office attendance when checking in."
+          "locationWhenInUsePermission": "Allow Work Hub to access your location to verify office attendance when checking in."
         }
       ],
       [
         "expo-notifications",
         {
-          "color": "#1F3FBF",
+          "color": "#FF6700",
           "defaultChannel": "default"
         }
       ],
@@ -63,7 +63,7 @@
       [
         "expo-local-authentication",
         {
-          "faceIDPermission": "Allow Omni HR to use Face ID for quick and secure sign-in."
+          "faceIDPermission": "Allow Work Hub to use Face ID for quick and secure sign-in."
         }
       ]
     ],

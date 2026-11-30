@@ -1,0 +1,31 @@
+databases:
+  - name: work_hub-db
+    databaseName: work_hub
+    user: work_hub_admin
+    plan: free
+    region: singapore
+
+services:
+  - type: web
+    runtime: docker
+    name: work-hub-server
+    rootDir: server
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 5050
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATABASE_URL
+        fromDatabase:
+          name: work_hub-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true

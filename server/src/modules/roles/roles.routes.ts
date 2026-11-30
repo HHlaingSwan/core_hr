@@ -620,11 +620,11 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       }
     }
 
-    // Fetch organization roles and system default roles
+    // Fetch organization roles scoped strictly to this organization
     const orgRoles = await db
       .select()
       .from(roles)
-      .where(or(eq(roles.orgId, orgId), eq(roles.isSystemDefault, true)))
+      .where(eq(roles.orgId, orgId))
       .orderBy(roles.isSystemDefault, roles.name);
 
     const roleIds = orgRoles.map((r) => r.id);

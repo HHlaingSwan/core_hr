@@ -4,7 +4,7 @@ import { ilike, or, and, eq } from "drizzle-orm";
 
 async function cleanupTests() {
   console.log("==================================================");
-  console.log("  OMNI HR: Purging #UNITTEST# Records from Database");
+  console.log("  WORK HUB: Purging #UNITTEST# Records from Database");
   console.log("==================================================");
 
   try {

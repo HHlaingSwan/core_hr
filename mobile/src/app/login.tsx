@@ -61,8 +61,16 @@ export default function LoginScreen() {
   const keyboard = useAnimatedKeyboard();
 
   const animatedDrawerStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: -keyboard.height.value }],
+    transform: [{ translateY: -keyboard.height.get() }],
   }));
+
+  const animatedLottieStyle = useAnimatedStyle(() => {
+    const progress = Math.min(keyboard.height.get() / 60, 1);
+    return {
+      opacity: 1 - progress,
+      transform: [{ scale: 1 - progress * 0.08 }],
+    };
+  });
 
   // Replay Lottie & refresh biometric hardware/accounts whenever login gains focus
   useFocusEffect(
@@ -263,14 +271,17 @@ export default function LoginScreen() {
           <View className="flex-row items-center gap-1.5 py-1.5 px-3.5 rounded-full bg-white/80 border border-slate-200/70 shadow-sm shadow-slate-900/5 mt-1 mb-4">
             <View className="w-1.5 h-1.5 rounded-full bg-brand-primary" />
             <Text className="text-[10px] font-extrabold text-content-primary uppercase tracking-widest font-mono">
-              Omni HR
+              Work Hub
             </Text>
           </View>
 
-          {/* Native Panoramic Lottie Stage: Always visible, never hidden */}
-          <View className="w-full items-center justify-center px-2 mb-2 flex-1 min-h-[140px]">
+          {/* Native Panoramic Lottie Stage: Visible by default, fades out only when keyboard appears */}
+          <Animated.View
+            style={animatedLottieStyle}
+            className="w-full items-center justify-center px-2 mb-2 flex-1 min-h-[140px]"
+          >
             <LoadingAnimation width="100%" replayKey={replayKey} />
-          </View>
+          </Animated.View>
         </View>
       </TouchableWithoutFeedback>
 

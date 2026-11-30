@@ -15,7 +15,7 @@ export interface ApiErrorViewProps {
 
 export function ApiErrorView({
   title = "Connection Unavailable",
-  message = "Unable to connect to the Omni HR server. Please check your network connection or ensure the backend server is running.",
+  message = "Unable to connect to the Work Hub server. Please check your network connection or ensure the backend server is running.",
   onRetry,
   isRetrying = false,
 }: ApiErrorViewProps) {

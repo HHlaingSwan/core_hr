@@ -32,7 +32,7 @@ export function FloatingTabBar(props: any) {
   const insets = useSafeAreaInsets();
   const bottomPosition = Math.max(insets.bottom, 14);
 
-  const activeColor = ThemeConfig.brand.primary; // #2563EB
+  const activeColor = ThemeConfig.brand.primary; // #FF6700
   const inactiveColor = ThemeConfig.text.muted; // #94A3B8
 
   return (

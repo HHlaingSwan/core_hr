@@ -4,7 +4,7 @@ import type { FastifyInstance } from "fastify";
 import { db } from "../src/db/index";
 import { roles } from "../src/db/schema/permissions";
 import { users } from "../src/db/schema/users";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 describe("Dynamic Roles & Permissions Integration Pipeline", () => {
   let app: FastifyInstance;
@@ -56,19 +56,23 @@ describe("Dynamic Roles & Permissions Integration Pipeline", () => {
     });
     employeeToken = empLoginRes.json().accessToken;
 
-    // 4. Ensure at least one system default role exists for testing guard logic
+    // 4. Ensure at least one system default role exists for admin@omnihr.com's org
+    const adminUser = await db.query.users.findFirst({
+      where: eq(users.email, "admin@omnihr.com"),
+    });
     const [existingDefault] = await db
       .select()
       .from(roles)
-      .where(eq(roles.isSystemDefault, true))
+      .where(
+        adminUser?.orgId
+          ? and(eq(roles.orgId, adminUser.orgId), eq(roles.isSystemDefault, true))
+          : eq(roles.isSystemDefault, true)
+      )
       .limit(1);
 
     if (existingDefault) {
       defaultRoleId = existingDefault.id;
     } else {
-      const adminUser = await db.query.users.findFirst({
-        where: eq(users.email, "admin@omnihr.com"),
-      });
       const [newDefault] = await db
         .insert(roles)
         .values({

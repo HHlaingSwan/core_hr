@@ -85,7 +85,7 @@ export function PunchSuccessModal() {
                   <View
                     style={[
                       styles.checkCircle,
-                      { backgroundColor: isCheckIn ? "#059669" : "#1F3FBF" },
+                      { backgroundColor: isCheckIn ? "#059669" : "#FF6700" },
                     ]}
                   >
                     <Check size={28} color="#FFFFFF" strokeWidth={3} />
@@ -244,7 +244,7 @@ const styles = StyleSheet.create({
   },
   doneButton: {
     width: "100%",
-    backgroundColor: "#1F3FBF",
+    backgroundColor: "#FF6700",
     borderRadius: 18,
     paddingVertical: 13,
     alignItems: "center",

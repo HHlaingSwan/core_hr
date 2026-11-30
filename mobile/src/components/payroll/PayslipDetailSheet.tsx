@@ -291,7 +291,7 @@ export function PayslipDetailSheet({
               <View className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 gap-2 shadow-xs">
                 <View className="flex-row items-center justify-between">
                   <View className="flex-row items-center gap-1.5">
-                    <Clock size={13} color="#1F3FBF" />
+                    <Clock size={13} color="#FF6700" />
                     <Text className="text-xs font-bold text-[#0F172A]">
                       Attendance Performance & Fines Log
                     </Text>
@@ -453,7 +453,7 @@ export function PayslipDetailSheet({
             </View>
 
             {/* 5. Net Calculation Equation Strip */}
-            <View className="p-3.5 bg-[#EFF2FC] border border-[#C7D2FE] rounded-2xl flex-row items-center justify-between">
+            <View className="p-3.5 bg-[#FFF3EB] border border-[#FFD1B3] rounded-2xl flex-row items-center justify-between">
               <View>
                 <Text className="text-[10px] font-semibold text-[#64748B] uppercase">
                   Equation
@@ -467,7 +467,7 @@ export function PayslipDetailSheet({
                 <Text className="text-[10px] font-semibold text-[#64748B] uppercase">
                   Take-Home
                 </Text>
-                <Text className="text-xs font-extrabold text-[#1F3FBF] font-mono mt-0.5">
+                <Text className="text-xs font-extrabold text-[#FF6700] font-mono mt-0.5">
                   {formatMMK(payslip.netPay)}
                 </Text>
               </View>

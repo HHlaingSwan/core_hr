@@ -115,8 +115,14 @@ export function DailyCommandCenter() {
     const wasCheckedIn = isCheckedIn;
     await punchToggle();
 
-    if (!wasCheckedIn && !isCompletedToday) {
-      const updatedLoc = useAttendanceStore.getState().lastLocation;
+    const state = useAttendanceStore.getState();
+    if (state.error) {
+      showToast(state.error, "warning");
+      return;
+    }
+
+    if (!wasCheckedIn && state.isCheckedIn) {
+      const updatedLoc = state.lastLocation;
       if (updatedLoc?.verificationStatus === "verified") {
         showToast(
           `Checked in · Verified (${updatedLoc.formattedDistance || "On-site"})`,

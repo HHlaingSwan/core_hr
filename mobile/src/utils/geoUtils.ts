@@ -110,8 +110,10 @@ export function checkMultiOfficeGeofence(
   lon: number,
   offices: OfficeLocation[] = CORPORATE_OFFICES
 ): GeofenceResult {
+  const targetOffices = offices.length > 0 ? offices : CORPORATE_OFFICES;
+
   // Check if inside any registered office
-  for (const office of offices) {
+  for (const office of targetOffices) {
     const distance = calculateDistanceMeters(
       lat,
       lon,
@@ -129,24 +131,24 @@ export function checkMultiOfficeGeofence(
   }
 
   // If outside all, find closest office
-  let closestOffice = offices[0];
+  let closestOffice = targetOffices[0];
   let minDistance = calculateDistanceMeters(
     lat,
     lon,
-    offices[0].latitude,
-    offices[0].longitude
+    targetOffices[0].latitude,
+    targetOffices[0].longitude
   );
 
-  for (let i = 1; i < offices.length; i++) {
+  for (let i = 1; i < targetOffices.length; i++) {
     const dist = calculateDistanceMeters(
       lat,
       lon,
-      offices[i].latitude,
-      offices[i].longitude
+      targetOffices[i].latitude,
+      targetOffices[i].longitude
     );
     if (dist < minDistance) {
       minDistance = dist;
-      closestOffice = offices[i];
+      closestOffice = targetOffices[i];
     }
   }
 
@@ -173,17 +175,41 @@ export interface LocationPunchResult {
   error?: string;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, errorMessage: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(errorMessage)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 /**
- * Requests native permission and acquires location, checking against all 2 offices
+ * Requests native permission and acquires location, checking against corporate offices
  */
 export async function acquirePunchLocation(
   offices: OfficeLocation[] = CORPORATE_OFFICES
 ): Promise<LocationPunchResult> {
   try {
-    let { status } = await Location.getForegroundPermissionsAsync();
+    let { status } = await withTimeout(
+      Location.getForegroundPermissionsAsync(),
+      4000,
+      "Location permission check timed out"
+    );
 
     if (status !== "granted") {
-      const permissionResponse = await Location.requestForegroundPermissionsAsync();
+      const permissionResponse = await withTimeout(
+        Location.requestForegroundPermissionsAsync(),
+        15000,
+        "Location permission prompt timed out"
+      );
       status = permissionResponse.status;
     }
 
@@ -194,19 +220,44 @@ export async function acquirePunchLocation(
         geofence: null,
         locationLabel: "Location Denied",
         verificationStatus: "unverified",
-        error: "Location permission not granted",
+        error: "Location permission is required to check in or out.",
       };
     }
 
-    // High accuracy with fallback timeout
-    const location = await Promise.race([
-      Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
-      }),
-      new Promise<null>((_, reject) =>
-        setTimeout(() => reject(new Error("Location request timed out")), 8000)
-      ),
-    ]);
+    const servicesEnabled = await Location.hasServicesEnabledAsync().catch(() => true);
+    if (!servicesEnabled) {
+      return {
+        permissionStatus: "error",
+        coords: null,
+        geofence: null,
+        locationLabel: "GPS Disabled",
+        verificationStatus: "unverified",
+        error: "Please turn on device Location / GPS services and try again.",
+      };
+    }
+
+    // 1. Fast-path: use recent cached location (< 60s, <= 300m accuracy) if available
+    let location: Location.LocationObject | null = await Location.getLastKnownPositionAsync({
+      maxAge: 60000,
+      requiredAccuracy: 300,
+    }).catch(() => null);
+
+    // 2. Otherwise acquire live fix with 6s timeout, falling back to slightly older cached fix
+    if (!location) {
+      try {
+        location = await withTimeout(
+          Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.Balanced,
+          }),
+          6000,
+          "Location request timed out"
+        );
+      } catch {
+        location = await Location.getLastKnownPositionAsync({
+          maxAge: 300000,
+        }).catch(() => null);
+      }
+    }
 
     if (!location) {
       return {
@@ -215,7 +266,7 @@ export async function acquirePunchLocation(
         geofence: null,
         locationLabel: "GPS Timeout",
         verificationStatus: "unverified",
-        error: "Could not obtain GPS fix",
+        error: "Could not obtain GPS fix. Move near a window or enable Wi-Fi/GPS.",
       };
     }
 
@@ -226,14 +277,18 @@ export async function acquirePunchLocation(
     let streetAddress: string | undefined;
     if (!geofence.isInside) {
       try {
-        const [geo] = await Location.reverseGeocodeAsync({ latitude, longitude });
+        const [geo] = await withTimeout(
+          Location.reverseGeocodeAsync({ latitude, longitude }),
+          2000,
+          "Reverse geocode timed out"
+        );
         if (geo) {
           streetAddress = [geo.street, geo.district, geo.city]
             .filter(Boolean)
             .join(", ");
         }
       } catch {
-        // Fallback silently if geocoder unavailable
+        // Fallback silently if geocoder unavailable or timed out
       }
     }
 

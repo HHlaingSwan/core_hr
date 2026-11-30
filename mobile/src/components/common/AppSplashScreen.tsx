@@ -144,7 +144,7 @@ export function AppSplashScreen({
 
         {/* Brand Information */}
         <View style={styles.brandContainer}>
-          <Text style={styles.brandTitle}>OmniHR</Text>
+          <Text style={styles.brandTitle}>Work Hub</Text>
           <View style={styles.statusRow}>
             <Animated.View
               style={[

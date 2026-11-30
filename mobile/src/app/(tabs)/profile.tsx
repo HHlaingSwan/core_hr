@@ -715,7 +715,7 @@ export default function ProfileScreen() {
         {/* APP VERSION FOOTER */}
         <View className="items-center py-1">
           <Text className="text-[11px] font-mono text-content-muted">
-            Omni HR Mobile v{Constants.expoConfig?.version || "1.0.0"}
+            Work Hub Mobile v{Constants.expoConfig?.version || "1.0.0"}
           </Text>
         </View>
 

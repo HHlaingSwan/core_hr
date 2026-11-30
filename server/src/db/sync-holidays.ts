@@ -7,7 +7,7 @@ async function syncHolidays() {
   const targetYear = process.argv[2] ? parseInt(process.argv[2], 10) : new Date().getFullYear();
 
   console.log("================================================================================");
-  console.log(`  🇲🇲 OMNI HR: Syncing Myanmar Gazette Public Holidays (${targetYear})`);
+  console.log(`  🇲🇲 WORK HUB: Syncing Myanmar Gazette Public Holidays (${targetYear})`);
   console.log("================================================================================");
 
   try {

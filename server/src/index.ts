@@ -13,7 +13,7 @@ async function main() {
       port: config.port,
       host: config.host,
     });
-    console.log(`🚀 Omni HR Backend Server is running at: ${address}`);
+    console.log(`🚀 Work Hub Backend Server is running at: ${address}`);
     console.log(`   Healthcheck: ${address}/health`);
     console.log(`   API Base URL: ${address}/api`);
   } catch (err) {

@@ -1,8 +1,8 @@
 {
-  "name": "omni-hr-server",
+  "name": "work-hub-server",
   "version": "1.0.0",
   "type": "module",
-  "description": "Unified Enterprise Server for Omni HR (Web & Mobile)",
+  "description": "Unified Enterprise Server for Work Hub (Web & Mobile)",
   "main": "dist/index.js",
   "scripts": {
     "dev": "tsx watch src/index.ts",

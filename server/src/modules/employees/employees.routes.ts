@@ -35,7 +35,7 @@ function computeAllowancesTotal(
 
 function generateTempPassword(): string {
   const random = crypto.randomBytes(4).toString("hex").toUpperCase();
-  return `Omni@${random}!`;
+  return `WorkHub@${random}!`;
 }
 
 function buildDefaultLeaveBalances(
@@ -439,6 +439,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           bankAccountHolderName: bankAccountHolderName || null,
           bankAccountNumber: bankAccountNumber || null,
           active: employmentStatus === "active",
+          mustChangePassword: true,
         })
         .returning();
 
@@ -471,6 +472,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         baseSalary: newEmployee.baseSalary,
         currency: "MMK",
         startDate: newEmployee.startDate,
+        mustChangePassword: newEmployee.mustChangePassword,
       },
     });
   });

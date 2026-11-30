@@ -6,7 +6,7 @@ async function auditTests() {
   console.log(
     "================================================================================",
   );
-  console.log("  🔍 OMNI HR: Test Data Audit (#UNITTEST#)");
+  console.log("  🔍 WORK HUB: Test Data Audit (#UNITTEST#)");
   console.log(
     "  Scans database tables for test-created records. Does NOT delete anything.",
   );

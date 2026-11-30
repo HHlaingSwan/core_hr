@@ -514,7 +514,7 @@ export default function InboxScreen() {
         {/* Manager Outsite Duty Approvals */}
         {isManager && outsitePending.length > 0 && (
           <View className="bg-white border border-sky-200 rounded-3xl p-4 gap-3 shadow-sm shadow-slate-900/5">
-            <Text className="text-xs font-extrabold uppercase tracking-wider text-sky-700">
+            <Text className="text-xs font-extrabold uppercase tracking-wider text-brand-primary">
               Outsite Duty Approvals ({outsitePending.length})
             </Text>
             {outsitePending.map((item, idx) => (
@@ -574,7 +574,7 @@ export default function InboxScreen() {
             {trimmedQuery ? (
               <Pressable
                 onPress={() => setSearchQuery("")}
-                className="mt-2 px-4 py-2 rounded-full bg-[#EFF2FC] border border-[#C7D2FE] active:bg-[#E0E7FF]"
+                className="mt-2 px-4 py-2 rounded-full bg-[#FFF3EB] border border-[#FFD1B3] active:bg-[#FFE4D1]"
               >
                 <Text className="text-xs font-bold text-brand-primary">
                   Clear Search

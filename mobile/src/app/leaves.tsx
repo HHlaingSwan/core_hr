@@ -163,8 +163,8 @@ export default function LeavesHubScreen() {
         return {
           title: "Casual & Urgent Leave",
           tag: "Urgent Personal",
-          color: "#6366F1",
-          iconBg: "bg-indigo-50",
+          color: "#FF6700",
+          iconBg: "bg-[#FFF3EB]",
           icon: Coffee,
         };
       case "Unpaid":
