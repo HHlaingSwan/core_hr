@@ -13,6 +13,7 @@ describe("Dynamic Roles & Permissions Integration Pipeline", () => {
   let employeeToken: string;
   let managerUserId: string;
   let customRoleId: string;
+  let secondRoleId: string;
   let defaultRoleId: string;
 
   beforeAll(async () => {
@@ -87,9 +88,12 @@ describe("Dynamic Roles & Permissions Integration Pipeline", () => {
   });
 
   afterAll(async () => {
-    // Cleanup custom role if still present
+    // Cleanup custom roles if still present
     if (customRoleId) {
       await db.delete(roles).where(eq(roles.id, customRoleId));
+    }
+    if (secondRoleId) {
+      await db.delete(roles).where(eq(roles.id, secondRoleId));
     }
     await app.close();
   });
@@ -250,17 +254,30 @@ describe("Dynamic Roles & Permissions Integration Pipeline", () => {
     expect(res.json().message).toContain("System default roles cannot be deleted");
   });
 
-  it("Step 9: POST /api/employees provisions an employee with roleId and customPermissions", async () => {
+  it("Step 9: POST /api/employees provisions an employee with multiple composable roleIds (strict role-only)", async () => {
+    // Create a second composable role for Leave & Attendance
+    const secondRoleRes = await app.inject({
+      method: "POST",
+      url: "/api/roles",
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        name: "[#UNITTEST#] Leave & Attendance Approver",
+        description: "Composable role for team leave approvals and attendance view",
+        permissions: ["leaves:approve", "attendance:view"],
+      },
+    });
+    expect(secondRoleRes.statusCode).toBe(201);
+    secondRoleId = secondRoleRes.json().role.id;
+
     const uniqueSuffix = Date.now().toString().slice(-5);
     const newEmployeePayload = {
       name: `RBAC Staff User ${uniqueSuffix}`,
       email: `rbac.user.${uniqueSuffix}@omnihr.com`,
       employeeCode: `RBAC-${uniqueSuffix}`,
       initialPassword: "Password123!",
-      role: "employee",
-      roleId: customRoleId,
-      customPermissions: ["leaves:approve", "attendance:view"],
-      designation: "Finance Audit Associate",
+      role: "manager",
+      roleIds: [customRoleId, secondRoleId],
+      designation: "Project Manager",
       managerId: managerUserId,
       baseSalary: "2500000.00",
       allowances: "300000.00",
@@ -282,7 +299,26 @@ describe("Dynamic Roles & Permissions Integration Pipeline", () => {
     expect(body.message).toContain("Employee provisioned successfully");
     expect(body.employee.name).toBe(newEmployeePayload.name);
     expect(body.employee.roleId).toBe(customRoleId);
-    expect(body.employee.permissions).toEqual(expect.arrayContaining(["leaves:approve", "attendance:view"]));
+    expect(body.employee.roleIds).toEqual(expect.arrayContaining([customRoleId, secondRoleId]));
+    expect(body.employee.permissions).toEqual(
+      expect.arrayContaining(["claims:approve", "payroll:view", "leaves:approve", "attendance:view"])
+    );
+
+    // Verify PUT /api/employees/:id can cleanly revoke secondRoleId
+    const updateRes = await app.inject({
+      method: "PUT",
+      url: `/api/employees/${body.employee.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        roleIds: [customRoleId],
+        version: body.employee.version,
+      },
+    });
+    expect(updateRes.statusCode).toBe(200);
+    const updatedEmp = updateRes.json().employee;
+    expect(updatedEmp.roleIds).toEqual([customRoleId]);
+    expect(updatedEmp.permissions).toEqual(expect.arrayContaining(["claims:approve", "payroll:view"]));
+    expect(updatedEmp.permissions).not.toContain("leaves:approve");
   });
 
   it("Step 10: GET /api/roles reflects updated userCount after employee assignment", async () => {

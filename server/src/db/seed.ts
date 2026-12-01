@@ -36,6 +36,7 @@ async function seed() {
   await db.delete(schema.shiftAssignments);
   await db.delete(schema.shifts);
   await db.delete(schema.refreshTokens);
+  await db.delete(schema.userRoles);
   await db.delete(schema.users);
   await db.delete(schema.moduleAccessRules);
   await db.delete(schema.rolePermissions);
@@ -560,6 +561,18 @@ async function seed() {
   console.log(
     `✓ 8 English-named Corporate Users created: ${orgAdmin.email}, ${director.email}, ${ceo.email}, ${adminUser.email}, ${hrUser.email}, ${financeUser.email}, ${manager.email}, ${employee.email}`,
   );
+
+  // Sync all seeded users' primary roleId into user_roles junction table
+  const seededUsersWithRoles = await db
+    .select({ id: schema.users.id, roleId: schema.users.roleId })
+    .from(schema.users);
+  const userRoleRows = seededUsersWithRoles
+    .filter((u): u is { id: string; roleId: string } => Boolean(u.roleId))
+    .map((u) => ({ userId: u.id, roleId: u.roleId }));
+  if (userRoleRows.length > 0) {
+    await db.insert(schema.userRoles).values(userRoleRows).onConflictDoNothing();
+    console.log(`✓ Synced ${userRoleRows.length} user_roles assignments`);
+  }
 
   // 8. Insert Leave Balances for Sarah Jenkins
   await db.insert(schema.leaveBalances).values([

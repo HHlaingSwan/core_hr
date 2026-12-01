@@ -5,6 +5,7 @@ import {
   boolean,
   timestamp,
   index,
+  primaryKey,
 } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
 import { organizations } from "./organizations";
@@ -56,13 +57,42 @@ export const rolePermissions = pgTable(
   ]
 );
 
+export const userRoles = pgTable(
+  "user_roles",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    roleId: uuid("role_id")
+      .notNull()
+      .references(() => roles.id, { onDelete: "cascade" }),
+    assignedAt: timestamp("assigned_at").defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.roleId] }),
+    index("idx_user_roles_role").on(table.roleId),
+  ]
+);
+
 export const rolesRelations = relations(roles, ({ one, many }) => ({
   organization: one(organizations, {
     fields: [roles.orgId],
     references: [organizations.id],
   }),
   rolePermissions: many(rolePermissions),
+  userRoles: many(userRoles),
   users: many(users),
+}));
+
+export const userRolesRelations = relations(userRoles, ({ one }) => ({
+  user: one(users, {
+    fields: [userRoles.userId],
+    references: [users.id],
+  }),
+  role: one(roles, {
+    fields: [userRoles.roleId],
+    references: [roles.id],
+  }),
 }));
 
 export const rolePermissionsRelations = relations(rolePermissions, ({ one }) => ({

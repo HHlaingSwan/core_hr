@@ -12,7 +12,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
 import { organizations } from "./organizations";
-import { roles } from "./permissions";
+import { roles, userRoles } from "./permissions";
 
 
 export const departments = pgTable(
@@ -140,6 +140,7 @@ export const usersRelations = relations(users, ({ one, many }) => ({
     fields: [users.roleId],
     references: [roles.id],
   }),
+  userRoles: many(userRoles),
   manager: one(users, {
     fields: [users.managerId],
     references: [users.id],

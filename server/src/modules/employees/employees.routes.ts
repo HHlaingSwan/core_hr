@@ -1,9 +1,10 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
-import { eq, and, ilike, or, sql } from "drizzle-orm";
+import { eq, and, ilike, or, sql, inArray } from "drizzle-orm";
 import { db } from "../../db/index";
 import { users, departments, refreshTokens } from "../../db/schema/users";
+import { roles, rolePermissions, userRoles } from "../../db/schema/permissions";
 import { officeLocations } from "../../db/schema/attendance";
 import { leaveBalances, leavePolicies } from "../../db/schema/leaves";
 import {
@@ -31,6 +32,34 @@ function computeAllowancesTotal(
     return total.toFixed(2);
   }
   return fallback ?? "0.00";
+}
+
+/** Validates and deduplicates role IDs scoped to the caller's organization. */
+async function resolveOrgRoleIds(
+  orgId: string,
+  roleIds?: string[],
+  roleId?: string | null
+): Promise<{ validIds: string[]; invalidCount: number }> {
+  const raw = Array.isArray(roleIds) ? roleIds : roleId ? [roleId] : [];
+  const uniqueIds = Array.from(new Set(raw.filter(Boolean)));
+  if (uniqueIds.length === 0) return { validIds: [], invalidCount: 0 };
+
+  const found = await db
+    .select({ id: roles.id })
+    .from(roles)
+    .where(and(eq(roles.orgId, orgId), inArray(roles.id, uniqueIds)));
+  const validIds = found.map((r) => r.id);
+  return { validIds, invalidCount: uniqueIds.length - validIds.length };
+}
+
+/** Fetches merged permission codes for a set of role IDs. */
+async function getPermissionsForRoleIds(roleIds: string[]): Promise<string[]> {
+  if (roleIds.length === 0) return [];
+  const rows = await db
+    .select({ permissionCode: rolePermissions.permissionCode })
+    .from(rolePermissions)
+    .where(inArray(rolePermissions.roleId, roleIds));
+  return Array.from(new Set(rows.map((r) => r.permissionCode)));
 }
 
 function generateTempPassword(): string {
@@ -184,6 +213,50 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       .limit(limit)
       .offset(offset);
 
+    // Batch-fetch multi-role assignments and resolved role permissions for returned employees
+    const empIds = employeeList.map((e) => e.id);
+    const assignedRoleRows =
+      !isDirectoryScope && empIds.length > 0
+        ? await db
+            .select({
+              userId: userRoles.userId,
+              roleId: roles.id,
+              roleName: roles.name,
+            })
+            .from(userRoles)
+            .innerJoin(roles, eq(userRoles.roleId, roles.id))
+            .where(inArray(userRoles.userId, empIds))
+        : [];
+
+    const allAssignedRoleIds = Array.from(new Set(assignedRoleRows.map((r) => r.roleId)));
+    const legacyRoleIds = employeeList.map((e) => e.roleId).filter((id): id is string => Boolean(id));
+    const combinedRoleIdsForPerms = Array.from(new Set([...allAssignedRoleIds, ...legacyRoleIds]));
+
+    const rolePermRows =
+      !isDirectoryScope && combinedRoleIdsForPerms.length > 0
+        ? await db
+            .select({
+              roleId: rolePermissions.roleId,
+              permissionCode: rolePermissions.permissionCode,
+            })
+            .from(rolePermissions)
+            .where(inArray(rolePermissions.roleId, combinedRoleIdsForPerms))
+        : [];
+
+    const permsByRoleId = new Map<string, string[]>();
+    for (const rp of rolePermRows) {
+      const list = permsByRoleId.get(rp.roleId) || [];
+      list.push(rp.permissionCode);
+      permsByRoleId.set(rp.roleId, list);
+    }
+
+    const userRolesMap = new Map<string, { id: string; name: string }[]>();
+    for (const row of assignedRoleRows) {
+      const list = userRolesMap.get(row.userId) || [];
+      list.push({ id: row.roleId, name: row.roleName });
+      userRolesMap.set(row.userId, list);
+    }
+
     // Salary & sensitive PII redaction
     const hasSalaryAccess = isDirectoryScope
       ? false
@@ -214,6 +287,21 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           active: emp.active,
         };
       }
+
+      const empRoles = userRolesMap.get(emp.id) || [];
+      const empRoleIds = empRoles.length > 0 ? empRoles.map((r) => r.id) : emp.roleId ? [emp.roleId] : [];
+      const empPerms = Array.from(
+        new Set(empRoleIds.flatMap((rid) => permsByRoleId.get(rid) || []))
+      );
+
+      const enriched = {
+        ...emp,
+        roleId: empRoleIds[0] ?? null,
+        roleIds: empRoleIds,
+        roles: empRoles,
+        permissions: empPerms,
+      };
+
       if (!hasSalaryAccess) {
         const {
           baseSalary,
@@ -223,10 +311,10 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           bankAccountHolderName,
           bankAccountNumber,
           ...rest
-        } = emp;
+        } = enriched;
         return rest;
       }
-      return emp;
+      return enriched;
     });
 
     return reply.send({
@@ -279,8 +367,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       initialPassword: string;
       role?: string;
       roleId?: string;
-      customPermissions?: string[];
-      permissions?: string[];
+      roleIds?: string[];
       departmentId?: string;
       branchId?: string;
       designation?: string;
@@ -320,8 +407,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       initialPassword,
       role = "employee",
       roleId,
-      customPermissions,
-      permissions: reqPermissions,
+      roleIds,
       departmentId,
       branchId,
       designation,
@@ -389,11 +475,16 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     }
 
     // Hash initial password
+    const { validIds: resolvedRoleIds, invalidCount } = await resolveOrgRoleIds(orgId, roleIds, roleId);
+    if (invalidCount > 0) {
+      return reply.status(400).send({ message: "One or more selected roles do not belong to your organization." });
+    }
+
     const passwordHash = await bcrypt.hash(initialPassword, 10);
 
-    // Atomic employee creation & leave balance allocation via Drizzle Transaction
+    // Atomic employee creation, multi-role assignment & leave balance allocation via Drizzle Transaction
     const newEmployee = await db.transaction(async (tx) => {
-      // 1. Insert employee
+      // 1. Insert employee (strict role-only: permissions column stays null)
       const [emp] = await tx
         .insert(users)
         .values({
@@ -406,13 +497,8 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           passwordHash,
           phone: phone || null,
           role: role.toLowerCase(),
-          roleId: roleId || null,
-          permissions:
-            Array.isArray(customPermissions) && customPermissions.length > 0
-              ? customPermissions
-              : !roleId && Array.isArray(reqPermissions) && reqPermissions.length > 0
-                ? reqPermissions
-                : null,
+          roleId: resolvedRoleIds[0] || null,
+          permissions: null,
           departmentId: departmentId || null,
           departmentName: resolvedDepartmentName,
           designation: designation || "Staff",
@@ -443,7 +529,17 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         })
         .returning();
 
-      // 2. Auto-allocate initial leave balances for the current calendar year from org leave_policies
+      // 2. Assign composable roles in user_roles junction table
+      if (resolvedRoleIds.length > 0) {
+        await tx.insert(userRoles).values(
+          resolvedRoleIds.map((rId) => ({
+            userId: emp.id,
+            roleId: rId,
+          }))
+        );
+      }
+
+      // 3. Auto-allocate initial leave balances for the current calendar year from org leave_policies
       const currentYear = new Date().getFullYear();
       const orgPolicies = await tx
         .select({ leaveType: leavePolicies.leaveType, annualEntitlement: leavePolicies.annualEntitlement })
@@ -453,6 +549,8 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
 
       return emp;
     });
+
+    const resolvedPermissions = await getPermissionsForRoleIds(resolvedRoleIds);
 
     return reply.status(201).send({
       message: "Employee provisioned successfully with standard annual leave allocations",
@@ -464,8 +562,8 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         email: newEmployee.email,
         role: newEmployee.role,
         roleId: newEmployee.roleId,
-        permissions: newEmployee.permissions,
-        customPermissions: newEmployee.permissions,
+        roleIds: resolvedRoleIds,
+        permissions: resolvedPermissions,
         department: newEmployee.departmentName,
         designation: newEmployee.designation,
         reportingManager: newEmployee.managerName,
@@ -487,8 +585,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       phone?: string;
       role?: string;
       roleId?: string;
-      customPermissions?: string[];
-      permissions?: string[];
+      roleIds?: string[];
       departmentId?: string;
       branchId?: string | null;
       designation?: string;
@@ -581,6 +678,19 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         ? computeAllowancesTotal(body.allowanceBreakdown, body.allowances ?? existing.allowances ?? "0.00")
         : body.allowances ?? existing.allowances;
 
+    const hasRoleUpdate = body.roleIds !== undefined || body.roleId !== undefined;
+    let resolvedRoleIds: string[] = [];
+    if (hasRoleUpdate) {
+      const targetOrgId = orgId || existing.orgId;
+      if (targetOrgId) {
+        const res = await resolveOrgRoleIds(targetOrgId, body.roleIds, body.roleId);
+        if (res.invalidCount > 0) {
+          return reply.status(400).send({ message: "One or more selected roles do not belong to your organization." });
+        }
+        resolvedRoleIds = res.validIds;
+      }
+    }
+
     const updateCondition =
       typeof body.version === "number"
         ? and(eq(users.id, id), eq(users.version, body.version))
@@ -594,8 +704,8 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           email: body.email ?? existing.email,
           phone: body.phone !== undefined ? body.phone : existing.phone,
           role: body.role ? body.role.toLowerCase() : existing.role,
-          roleId: body.roleId !== undefined ? body.roleId : existing.roleId,
-          permissions: body.customPermissions ?? body.permissions ?? existing.permissions,
+          roleId: hasRoleUpdate ? (resolvedRoleIds[0] || null) : existing.roleId,
+          permissions: null,
           departmentId: body.departmentId ?? existing.departmentId,
           departmentName: resolvedDepartmentName,
           branchId: body.branchId !== undefined ? body.branchId : existing.branchId,
@@ -629,6 +739,18 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         .where(updateCondition)
         .returning();
 
+      if (row && hasRoleUpdate) {
+        await tx.delete(userRoles).where(eq(userRoles.userId, id));
+        if (resolvedRoleIds.length > 0) {
+          await tx.insert(userRoles).values(
+            resolvedRoleIds.map((rId) => ({
+              userId: id,
+              roleId: rId,
+            }))
+          );
+        }
+      }
+
       if (row && !nextActive) {
         await tx
           .update(refreshTokens)
@@ -652,6 +774,17 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       return reply.status(404).send({ message: "Employee not found" });
     }
 
+    const finalRoleIds = hasRoleUpdate
+      ? resolvedRoleIds
+      : (
+          await db
+            .select({ roleId: userRoles.roleId })
+            .from(userRoles)
+            .where(eq(userRoles.userId, id))
+        ).map((r) => r.roleId);
+    const effectiveRoleIds = finalRoleIds.length > 0 ? finalRoleIds : updated.roleId ? [updated.roleId] : [];
+    const resolvedPermissions = await getPermissionsForRoleIds(effectiveRoleIds);
+
     return reply.send({
       message: "Employee updated successfully",
       employee: {
@@ -662,8 +795,8 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         email: updated.email,
         role: updated.role,
         roleId: updated.roleId,
-        permissions: updated.permissions,
-        customPermissions: updated.permissions,
+        roleIds: effectiveRoleIds,
+        permissions: resolvedPermissions,
         department: updated.departmentName,
         designation: updated.designation,
         reportingManager: updated.managerName,

@@ -1,7 +1,7 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { eq, and, or, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "../../db/index";
-import { roles, rolePermissions, permissions, moduleAccessRules } from "../../db/schema/permissions";
+import { roles, rolePermissions, permissions, moduleAccessRules, userRoles } from "../../db/schema/permissions";
 import { users } from "../../db/schema/users";
 import { authenticate, authorizeRoleOrPermission } from "../../middleware/auth";
 import { cacheService } from "../../services/cache.service";
@@ -603,15 +603,16 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       return reply.status(400).send({ message: "Organization ID is required" });
     }
 
-    // SQL Aggregation First: count users grouped by role_id
+    // SQL Aggregation First: count distinct users assigned each role via user_roles
     const userCounts = await db
       .select({
-        roleId: users.roleId,
-        count: sql<number>`count(${users.id})::int`,
+        roleId: userRoles.roleId,
+        count: sql<number>`count(distinct ${userRoles.userId})::int`,
       })
-      .from(users)
+      .from(userRoles)
+      .innerJoin(users, eq(userRoles.userId, users.id))
       .where(eq(users.orgId, orgId))
-      .groupBy(users.roleId);
+      .groupBy(userRoles.roleId);
 
     const countMap = new Map<string, number>();
     for (const uc of userCounts) {

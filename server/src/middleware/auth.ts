@@ -1,8 +1,8 @@
 import { FastifyRequest, FastifyReply } from "fastify";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { db } from "../db/index";
 import { users } from "../db/schema/users";
-import { roles as rolesTable, rolePermissions } from "../db/schema/permissions";
+import { roles as rolesTable, rolePermissions, userRoles } from "../db/schema/permissions";
 
 export interface JwtPayload {
   userId: string;
@@ -34,6 +34,7 @@ export function hasWebDashboardPermissions(permissions: string[] = []): boolean 
 export interface EffectivePermissionsResult {
   role: string;
   roleId: string | null;
+  roleIds: string[];
   isCustomRole: boolean;
   isOrgAdmin: boolean;
   hasDirectPermissions: boolean;
@@ -42,8 +43,8 @@ export interface EffectivePermissionsResult {
 }
 
 /**
- * Resolves a user's combined permissions from direct `users.permissions`
- * overrides and `role_permissions` for their assigned `roleId`.
+ * Resolves a user's combined permissions strictly from their assigned roles
+ * in `user_roles` -> `role_permissions` (with fallback to legacy `users.roleId` if unmigrated).
  */
 export async function getUserEffectivePermissions(
   userId: string
@@ -53,7 +54,6 @@ export async function getUserEffectivePermissions(
       role: users.role,
       roleId: users.roleId,
       isOrgAdmin: users.isOrgAdmin,
-      permissions: users.permissions,
     })
     .from(users)
     .where(eq(users.id, userId))
@@ -63,6 +63,7 @@ export async function getUserEffectivePermissions(
     return {
       role: "employee",
       roleId: null,
+      roleIds: [],
       isCustomRole: false,
       isOrgAdmin: false,
       hasDirectPermissions: false,
@@ -71,40 +72,54 @@ export async function getUserEffectivePermissions(
     };
   }
 
-  const direct = Array.isArray(user.permissions) ? user.permissions : [];
-  const permSet = new Set<string>(direct);
-  let isCustomRole = false;
+  // 1. Fetch all assigned roles from user_roles junction table
+  let assignedRoles = await db
+    .select({
+      roleId: rolesTable.id,
+      isSystemDefault: rolesTable.isSystemDefault,
+    })
+    .from(userRoles)
+    .innerJoin(rolesTable, eq(userRoles.roleId, rolesTable.id))
+    .where(eq(userRoles.userId, userId));
 
-  if (user.roleId) {
-    const [assignedRole] = await db
-      .select({ isSystemDefault: rolesTable.isSystemDefault })
+  // Fallback for pre-migration rows that still only have users.roleId set
+  if (assignedRoles.length === 0 && user.roleId) {
+    const legacyRole = await db
+      .select({
+        roleId: rolesTable.id,
+        isSystemDefault: rolesTable.isSystemDefault,
+      })
       .from(rolesTable)
       .where(eq(rolesTable.id, user.roleId))
       .limit(1);
+    assignedRoles = legacyRole;
+  }
 
-    if (assignedRole && !assignedRole.isSystemDefault) {
-      isCustomRole = true;
-    }
+  const roleIds = assignedRoles.map((r) => r.roleId);
+  const isCustomRole = assignedRoles.some((r) => !r.isSystemDefault);
+  const permSet = new Set<string>();
 
+  if (roleIds.length > 0) {
     const rolePerms = await db
       .select({ permissionCode: rolePermissions.permissionCode })
       .from(rolePermissions)
-      .where(eq(rolePermissions.roleId, user.roleId));
+      .where(inArray(rolePermissions.roleId, roleIds));
 
     for (const rp of rolePerms) {
       permSet.add(rp.permissionCode);
     }
   }
 
-  const hasDirectPermissions = Array.isArray(user.permissions) && user.permissions.length > 0;
-  const hasExplicitPolicy = isCustomRole || hasDirectPermissions;
+  // Multi-role or custom-role users strictly follow their assigned role permissions
+  const hasExplicitPolicy = isCustomRole || roleIds.length > 1;
 
   return {
     role: user.role,
-    roleId: user.roleId ?? null,
+    roleId: roleIds[0] ?? user.roleId ?? null,
+    roleIds,
     isCustomRole,
     isOrgAdmin: Boolean(user.isOrgAdmin) || user.role === "org_admin",
-    hasDirectPermissions,
+    hasDirectPermissions: false,
     hasExplicitPolicy,
     permissions: Array.from(permSet),
   };
