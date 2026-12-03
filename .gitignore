@@ -18,3 +18,7 @@ yarn-debug.log*
 Thumbs.db
 .idea/
 .vscode/
+
+# Agent skills
+.agents/
+skills-lock.json
