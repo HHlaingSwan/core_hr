@@ -54,6 +54,7 @@ jobs:
           npm run db:seed
         env:
           DATABASE_URL: ${{ secrets.CI_DATABASE_URL || 'postgres://postgres:ci_ephemeral_test_password@localhost:5432/omni_hr_test' }}
+          SUPERADMIN_PASSWORD: ${{ secrets.CI_SUPERADMIN_PASSWORD }}
 
       - name: Run server integration tests
         run: npm test
