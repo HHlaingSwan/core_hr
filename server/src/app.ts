@@ -14,6 +14,7 @@ import { platformRoutes } from "./modules/platform/platform.routes";
 import { claimsRoutes } from "./modules/claims/claims.routes";
 import { rolesRoutes } from "./modules/roles/roles.routes";
 import { notificationsRoutes } from "./modules/notifications/notifications.routes";
+import { departmentsRoutes } from "./modules/departments/departments.routes";
 import { idempotencyPreHandler, saveIdempotencyRecord } from "./middleware/idempotency";
 
 
@@ -61,6 +62,7 @@ export function buildApp() {
   app.register(claimsRoutes, { prefix: "/api/claims" });
   app.register(rolesRoutes, { prefix: "/api" });
   app.register(notificationsRoutes, { prefix: "/api/notifications" });
+  app.register(departmentsRoutes, { prefix: "/api/departments" });
 
 
   // Centralized Error Handler: Unmask real PostgreSQL & validation errors

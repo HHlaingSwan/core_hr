@@ -216,12 +216,13 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     // Batch-fetch multi-role assignments and resolved role permissions for returned employees
     const empIds = employeeList.map((e) => e.id);
     const assignedRoleRows =
-      !isDirectoryScope && empIds.length > 0
+      empIds.length > 0
         ? await db
             .select({
               userId: userRoles.userId,
               roleId: roles.id,
               roleName: roles.name,
+              rankLevel: roles.rankLevel,
             })
             .from(userRoles)
             .innerJoin(roles, eq(userRoles.roleId, roles.id))
@@ -231,6 +232,15 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     const allAssignedRoleIds = Array.from(new Set(assignedRoleRows.map((r) => r.roleId)));
     const legacyRoleIds = employeeList.map((e) => e.roleId).filter((id): id is string => Boolean(id));
     const combinedRoleIdsForPerms = Array.from(new Set([...allAssignedRoleIds, ...legacyRoleIds]));
+
+    const legacyRankRows =
+      legacyRoleIds.length > 0
+        ? await db
+            .select({ id: roles.id, rankLevel: roles.rankLevel })
+            .from(roles)
+            .where(inArray(roles.id, legacyRoleIds))
+        : [];
+    const legacyRankById = new Map<string, number>(legacyRankRows.map((r) => [r.id, r.rankLevel]));
 
     const rolePermRows =
       !isDirectoryScope && combinedRoleIdsForPerms.length > 0
@@ -250,10 +260,10 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       permsByRoleId.set(rp.roleId, list);
     }
 
-    const userRolesMap = new Map<string, { id: string; name: string }[]>();
+    const userRolesMap = new Map<string, { id: string; name: string; rankLevel: number }[]>();
     for (const row of assignedRoleRows) {
       const list = userRolesMap.get(row.userId) || [];
-      list.push({ id: row.roleId, name: row.roleName });
+      list.push({ id: row.roleId, name: row.roleName, rankLevel: row.rankLevel });
       userRolesMap.set(row.userId, list);
     }
 
@@ -268,6 +278,14 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         );
 
     const sanitizedList = employeeList.map((emp) => {
+      const empRoles = userRolesMap.get(emp.id) || [];
+      const computedRankLevel =
+        empRoles.length > 0
+          ? Math.min(...empRoles.map((r) => r.rankLevel))
+          : emp.roleId
+            ? legacyRankById.get(emp.roleId) ?? null
+            : null;
+
       if (isDirectoryScope) {
         return {
           id: emp.id,
@@ -277,6 +295,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           phone: emp.phone,
           avatarUrl: emp.avatarUrl,
           role: emp.role,
+          rankLevel: computedRankLevel,
           departmentId: emp.departmentId,
           departmentName: emp.departmentName,
           branchId: emp.branchId,
@@ -288,7 +307,6 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         };
       }
 
-      const empRoles = userRolesMap.get(emp.id) || [];
       const empRoleIds = empRoles.length > 0 ? empRoles.map((r) => r.id) : emp.roleId ? [emp.roleId] : [];
       const empPerms = Array.from(
         new Set(empRoleIds.flatMap((rid) => permsByRoleId.get(rid) || []))
@@ -299,6 +317,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         roleId: empRoleIds[0] ?? null,
         roleIds: empRoleIds,
         roles: empRoles,
+        rankLevel: computedRankLevel,
         permissions: empPerms,
       };
 
@@ -332,29 +351,59 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       return reply.status(400).send({ message: "User is not associated with an organization" });
     }
 
-    const members = await db
-      .select({
-        id: users.id,
-        employeeCode: users.employeeCode,
-        name: users.name,
-        email: users.email,
-        avatarUrl: users.avatarUrl,
-        role: users.role,
-        isOrgAdmin: users.isOrgAdmin,
-        departmentId: users.departmentId,
-        departmentName: users.departmentName,
-        designation: users.designation,
-        managerId: users.managerId,
-        managerName: users.managerName,
-        active: users.active,
-      })
-      .from(users)
-      .where(and(eq(users.orgId, orgId), eq(users.active, true)))
-      .orderBy(users.employeeCode);
+    const [members, roleRanks, orgRoles] = await Promise.all([
+      db
+        .select({
+          id: users.id,
+          employeeCode: users.employeeCode,
+          name: users.name,
+          email: users.email,
+          avatarUrl: users.avatarUrl,
+          role: users.role,
+          roleId: users.roleId,
+          isOrgAdmin: users.isOrgAdmin,
+          departmentId: users.departmentId,
+          departmentName: users.departmentName,
+          designation: users.designation,
+          managerId: users.managerId,
+          managerName: users.managerName,
+          active: users.active,
+        })
+        .from(users)
+        .where(and(eq(users.orgId, orgId), eq(users.active, true)))
+        .orderBy(users.employeeCode),
+      db
+        .select({
+          userId: userRoles.userId,
+          minRank: sql<number>`min(${roles.rankLevel})::int`,
+        })
+        .from(userRoles)
+        .innerJoin(roles, eq(userRoles.roleId, roles.id))
+        .where(eq(roles.orgId, orgId))
+        .groupBy(userRoles.userId),
+      db
+        .select({ id: roles.id, rankLevel: roles.rankLevel })
+        .from(roles)
+        .where(eq(roles.orgId, orgId)),
+    ]);
+
+    const userRankMap = new Map<string, number>(
+      roleRanks.map((r) => [r.userId, r.minRank])
+    );
+    const roleRankById = new Map<string, number>(
+      orgRoles.map((r) => [r.id, r.rankLevel])
+    );
+
+    const enrichedMembers = members.map((m) => ({
+      ...m,
+      rankLevel:
+        userRankMap.get(m.id) ??
+        (m.roleId ? roleRankById.get(m.roleId) ?? null : null),
+    }));
 
     return reply.send({
-      count: members.length,
-      employees: members,
+      count: enrichedMembers.length,
+      employees: enrichedMembers,
     });
   });
 

@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { buildApp } from '../src/app';
+import { db } from '../src/db/index';
+import { expenseClaims } from '../src/db/schema/claims';
 import type { FastifyInstance } from 'fastify';
 
 describe('Expense Claims API Integration Pipeline', () => {
@@ -39,6 +42,9 @@ describe('Expense Claims API Integration Pipeline', () => {
   });
 
   afterAll(async () => {
+    if (createdClaimId) {
+      await db.delete(expenseClaims).where(eq(expenseClaims.id, createdClaimId));
+    }
     await app.close();
   });
 

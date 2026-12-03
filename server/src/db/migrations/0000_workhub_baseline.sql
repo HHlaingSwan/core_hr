@@ -1,3 +1,5 @@
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+--> statement-breakpoint
 CREATE TABLE "announcement_reads" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"announcement_id" uuid NOT NULL,
@@ -22,6 +24,18 @@ CREATE TABLE "announcements" (
 	"created_at" timestamp DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "attendance_audit_logs" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"org_id" uuid,
+	"actor_id" uuid,
+	"target_user_id" uuid,
+	"action" text NOT NULL,
+	"severity" text DEFAULT 'info' NOT NULL,
+	"comment" text,
+	"metadata" text,
+	"created_at" timestamp DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "attendance_punches" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"org_id" uuid,
@@ -37,6 +51,7 @@ CREATE TABLE "attendance_punches" (
 	"is_mock_location" boolean DEFAULT false NOT NULL,
 	"device_id" text,
 	"photo_url" text,
+	"address" text,
 	"note" text,
 	"created_at" timestamp DEFAULT now() NOT NULL
 );
@@ -61,6 +76,10 @@ CREATE TABLE "attendance_records" (
 	"device_id" text,
 	"ip_address" text,
 	"source" text DEFAULT 'mobile_geo',
+	"approval_status" text DEFAULT 'approved' NOT NULL,
+	"approved_by" uuid,
+	"approved_at" timestamp,
+	"approval_comment" text,
 	"is_regularized" boolean DEFAULT false NOT NULL,
 	"regularized_by" uuid,
 	"regularize_reason" text,
@@ -114,6 +133,9 @@ CREATE TABLE "shifts" (
 	"start_time" time NOT NULL,
 	"end_time" time NOT NULL,
 	"grace_period_minutes" integer DEFAULT 15 NOT NULL,
+	"half_day_threshold_minutes" integer DEFAULT 120 NOT NULL,
+	"working_days" text[] DEFAULT '{"mon","tue","wed","thu","fri"}' NOT NULL,
+	"is_default" boolean DEFAULT false NOT NULL,
 	"break_minutes" integer DEFAULT 60 NOT NULL
 );
 --> statement-breakpoint
@@ -212,15 +234,27 @@ CREATE TABLE "users" (
 	"designation" text,
 	"manager_id" uuid,
 	"manager_name" text,
-	"employment_type" text DEFAULT 'Permanent',
+	"employment_type" text DEFAULT 'Full-time',
+	"employment_status" text DEFAULT 'active' NOT NULL,
 	"start_date" date,
+	"probation_end_date" date,
+	"date_of_birth" date,
+	"gender" text,
+	"marital_status" text,
+	"personal_email" text,
+	"current_address" text,
+	"emergency_contact_name" text,
+	"emergency_contact_relationship" text,
+	"emergency_contact_phone" text,
 	"nrc_number" text,
 	"ssb_number" text,
 	"tax_number" text,
 	"bank_name" text,
+	"bank_account_holder_name" text,
 	"bank_account_number" text,
 	"base_salary" numeric(12, 2) DEFAULT '0',
 	"allowances" numeric(12, 2) DEFAULT '0',
+	"allowance_breakdown" jsonb,
 	"hourly_rate" numeric(12, 2) DEFAULT '0',
 	"active" boolean DEFAULT true NOT NULL,
 	"permissions" text[],
@@ -260,6 +294,17 @@ CREATE TABLE "leave_balances" (
 	"updated_at" timestamp DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "leave_policies" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"org_id" uuid NOT NULL,
+	"leave_type" text NOT NULL,
+	"annual_entitlement" numeric(5, 2) NOT NULL,
+	"allow_half_day" boolean DEFAULT true NOT NULL,
+	"medical_cert_threshold_days" integer DEFAULT 2 NOT NULL,
+	"is_active" boolean DEFAULT true NOT NULL,
+	"updated_at" timestamp DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "leave_requests" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"org_id" uuid,
@@ -291,6 +336,7 @@ CREATE TABLE "leave_requests" (
 CREATE TABLE "public_holidays" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"org_id" uuid,
+	"branch_id" uuid,
 	"name" text NOT NULL,
 	"date" date NOT NULL,
 	"year" integer NOT NULL,
@@ -421,6 +467,17 @@ CREATE TABLE "performance_reviews" (
 	"reviewed_at" timestamp DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "module_access_rules" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"org_id" uuid,
+	"module_key" text NOT NULL,
+	"mode" text DEFAULT 'gated' NOT NULL,
+	"required_permissions" text[] DEFAULT '{}' NOT NULL,
+	"match_mode" text DEFAULT 'any' NOT NULL,
+	"fallback_roles" text[] DEFAULT '{}' NOT NULL,
+	"updated_at" timestamp DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "permissions" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"code" text NOT NULL,
@@ -443,20 +500,58 @@ CREATE TABLE "roles" (
 	"org_id" uuid,
 	"name" text NOT NULL,
 	"description" text,
+	"rank_level" integer DEFAULT 100 NOT NULL,
 	"is_system_default" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp DEFAULT now() NOT NULL,
 	"updated_at" timestamp DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "user_roles" (
+	"user_id" uuid NOT NULL,
+	"role_id" uuid NOT NULL,
+	"assigned_at" timestamp DEFAULT now() NOT NULL,
+	CONSTRAINT "user_roles_user_id_role_id_pk" PRIMARY KEY("user_id","role_id")
+);
+--> statement-breakpoint
+CREATE TABLE "notifications" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"user_id" uuid NOT NULL,
+	"org_id" uuid NOT NULL,
+	"category" text NOT NULL,
+	"title" text NOT NULL,
+	"body" text NOT NULL,
+	"data" jsonb,
+	"is_read" boolean DEFAULT false NOT NULL,
+	"read_at" timestamp,
+	"created_at" timestamp DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "user_devices" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"user_id" uuid NOT NULL,
+	"org_id" uuid NOT NULL,
+	"token" text NOT NULL,
+	"platform" text DEFAULT 'android' NOT NULL,
+	"device_name" text,
+	"is_active" boolean DEFAULT true NOT NULL,
+	"last_used_at" timestamp DEFAULT now() NOT NULL,
+	"created_at" timestamp DEFAULT now() NOT NULL,
+	CONSTRAINT "user_devices_token_unique" UNIQUE("token")
+);
+--> statement-breakpoint
 ALTER TABLE "announcement_reads" ADD CONSTRAINT "announcement_reads_announcement_id_announcements_id_fk" FOREIGN KEY ("announcement_id") REFERENCES "public"."announcements"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "announcement_reads" ADD CONSTRAINT "announcement_reads_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "announcements" ADD CONSTRAINT "announcements_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "attendance_audit_logs" ADD CONSTRAINT "attendance_audit_logs_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "attendance_audit_logs" ADD CONSTRAINT "attendance_audit_logs_actor_id_users_id_fk" FOREIGN KEY ("actor_id") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "attendance_audit_logs" ADD CONSTRAINT "attendance_audit_logs_target_user_id_users_id_fk" FOREIGN KEY ("target_user_id") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "attendance_punches" ADD CONSTRAINT "attendance_punches_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "attendance_punches" ADD CONSTRAINT "attendance_punches_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "attendance_punches" ADD CONSTRAINT "attendance_punches_branch_id_office_locations_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."office_locations"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "attendance_records" ADD CONSTRAINT "attendance_records_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "attendance_records" ADD CONSTRAINT "attendance_records_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "attendance_records" ADD CONSTRAINT "attendance_records_branch_id_office_locations_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."office_locations"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "attendance_records" ADD CONSTRAINT "attendance_records_approved_by_users_id_fk" FOREIGN KEY ("approved_by") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "attendance_records" ADD CONSTRAINT "attendance_records_regularized_by_users_id_fk" FOREIGN KEY ("regularized_by") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "attendance_regularizations" ADD CONSTRAINT "attendance_regularizations_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "attendance_regularizations" ADD CONSTRAINT "attendance_regularizations_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -482,12 +577,14 @@ ALTER TABLE "leave_audit_logs" ADD CONSTRAINT "leave_audit_logs_request_id_leave
 ALTER TABLE "leave_audit_logs" ADD CONSTRAINT "leave_audit_logs_actor_id_users_id_fk" FOREIGN KEY ("actor_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "leave_balances" ADD CONSTRAINT "leave_balances_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "leave_balances" ADD CONSTRAINT "leave_balances_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "leave_policies" ADD CONSTRAINT "leave_policies_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "leave_requests" ADD CONSTRAINT "leave_requests_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "leave_requests" ADD CONSTRAINT "leave_requests_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "leave_requests" ADD CONSTRAINT "leave_requests_approver_id_users_id_fk" FOREIGN KEY ("approver_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "leave_requests" ADD CONSTRAINT "leave_requests_hr_verified_by_users_id_fk" FOREIGN KEY ("hr_verified_by") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "leave_requests" ADD CONSTRAINT "leave_requests_hr_override_by_id_users_id_fk" FOREIGN KEY ("hr_override_by_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "public_holidays" ADD CONSTRAINT "public_holidays_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "public_holidays" ADD CONSTRAINT "public_holidays_branch_id_office_locations_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."office_locations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "employee_loans" ADD CONSTRAINT "employee_loans_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "employee_loans" ADD CONSTRAINT "employee_loans_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "pay_runs" ADD CONSTRAINT "pay_runs_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -503,8 +600,19 @@ ALTER TABLE "final_settlements" ADD CONSTRAINT "final_settlements_user_id_users_
 ALTER TABLE "performance_reviews" ADD CONSTRAINT "performance_reviews_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "performance_reviews" ADD CONSTRAINT "performance_reviews_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "performance_reviews" ADD CONSTRAINT "performance_reviews_reviewer_id_users_id_fk" FOREIGN KEY ("reviewer_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "module_access_rules" ADD CONSTRAINT "module_access_rules_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "role_permissions" ADD CONSTRAINT "role_permissions_role_id_roles_id_fk" FOREIGN KEY ("role_id") REFERENCES "public"."roles"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "roles" ADD CONSTRAINT "roles_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_role_id_roles_id_fk" FOREIGN KEY ("role_id") REFERENCES "public"."roles"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "notifications" ADD CONSTRAINT "notifications_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "notifications" ADD CONSTRAINT "notifications_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "user_devices" ADD CONSTRAINT "user_devices_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "user_devices" ADD CONSTRAINT "user_devices_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+CREATE UNIQUE INDEX "idx_announcement_reads_user_announcement" ON "announcement_reads" USING btree ("user_id","announcement_id");--> statement-breakpoint
+CREATE INDEX "idx_announcements_org_status" ON "announcements" USING btree ("org_id","status");--> statement-breakpoint
+CREATE INDEX "idx_announcements_published" ON "announcements" USING btree ("published_at");--> statement-breakpoint
+CREATE INDEX "idx_att_audit_org_time" ON "attendance_audit_logs" USING btree ("org_id","created_at");--> statement-breakpoint
 CREATE INDEX "idx_punches_user_time" ON "attendance_punches" USING btree ("user_id","punch_time");--> statement-breakpoint
 CREATE INDEX "idx_punches_org_time" ON "attendance_punches" USING btree ("org_id","punch_time");--> statement-breakpoint
 CREATE UNIQUE INDEX "idx_attendance_user_date" ON "attendance_records" USING btree ("user_id","date");--> statement-breakpoint
@@ -513,6 +621,11 @@ CREATE INDEX "idx_att_reg_user" ON "attendance_regularizations" USING btree ("us
 CREATE INDEX "idx_att_reg_org_status" ON "attendance_regularizations" USING btree ("org_id","status");--> statement-breakpoint
 CREATE INDEX "idx_att_reg_date" ON "attendance_regularizations" USING btree ("date");--> statement-breakpoint
 CREATE INDEX "idx_office_org_active" ON "office_locations" USING btree ("org_id","is_active");--> statement-breakpoint
+CREATE INDEX "idx_claims_org_status" ON "expense_claims" USING btree ("org_id","status");--> statement-breakpoint
+CREATE INDEX "idx_claims_user_date" ON "expense_claims" USING btree ("user_id","expense_date");--> statement-breakpoint
+CREATE INDEX "idx_claims_org_date" ON "expense_claims" USING btree ("org_id","expense_date");--> statement-breakpoint
+CREATE INDEX "idx_ot_org_status" ON "overtime_records" USING btree ("org_id","status");--> statement-breakpoint
+CREATE INDEX "idx_ot_user_date" ON "overtime_records" USING btree ("user_id","date");--> statement-breakpoint
 CREATE INDEX "idx_idempotency_user" ON "idempotency_records" USING btree ("user_id");--> statement-breakpoint
 CREATE INDEX "idx_idempotency_expires" ON "idempotency_records" USING btree ("expires_at");--> statement-breakpoint
 CREATE INDEX "idx_departments_org" ON "departments" USING btree ("org_id");--> statement-breakpoint
@@ -521,9 +634,15 @@ CREATE INDEX "idx_users_org_role" ON "users" USING btree ("org_id","role");--> s
 CREATE INDEX "idx_users_role_id" ON "users" USING btree ("role_id");--> statement-breakpoint
 CREATE INDEX "idx_users_manager" ON "users" USING btree ("manager_id");--> statement-breakpoint
 CREATE INDEX "idx_users_branch" ON "users" USING btree ("branch_id");--> statement-breakpoint
+CREATE INDEX "idx_users_org_dept" ON "users" USING btree ("org_id","department_id");--> statement-breakpoint
+CREATE INDEX "idx_users_org_active" ON "users" USING btree ("org_id","active");--> statement-breakpoint
+CREATE INDEX "idx_users_name_trgm" ON "users" USING gin ("name" gin_trgm_ops);--> statement-breakpoint
+CREATE INDEX "idx_users_email_trgm" ON "users" USING gin ("email" gin_trgm_ops);--> statement-breakpoint
+CREATE INDEX "idx_users_code_trgm" ON "users" USING gin ("employee_code" gin_trgm_ops);--> statement-breakpoint
 CREATE INDEX "idx_leave_audit_request" ON "leave_audit_logs" USING btree ("request_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "idx_leave_user_type_year" ON "leave_balances" USING btree ("user_id","leave_type","year");--> statement-breakpoint
 CREATE INDEX "idx_leave_balances_org" ON "leave_balances" USING btree ("org_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "idx_leave_policy_org_type" ON "leave_policies" USING btree ("org_id","leave_type");--> statement-breakpoint
 CREATE INDEX "idx_leave_approver_status" ON "leave_requests" USING btree ("approver_id","status");--> statement-breakpoint
 CREATE INDEX "idx_leave_user_applied" ON "leave_requests" USING btree ("user_id","applied_on");--> statement-breakpoint
 CREATE INDEX "idx_leave_org_status" ON "leave_requests" USING btree ("org_id","status");--> statement-breakpoint
@@ -533,6 +652,20 @@ CREATE UNIQUE INDEX "idx_payruns_org_year_month" ON "pay_runs" USING btree ("org
 CREATE INDEX "idx_payslip_items_payslip" ON "payslip_items" USING btree ("payslip_id");--> statement-breakpoint
 CREATE INDEX "idx_payslips_user_year_month" ON "payslips" USING btree ("user_id","year","month");--> statement-breakpoint
 CREATE INDEX "idx_payslips_org_date" ON "payslips" USING btree ("org_id","pay_date");--> statement-breakpoint
+CREATE INDEX "idx_disc_records_org_user" ON "disciplinary_records" USING btree ("org_id","user_id");--> statement-breakpoint
+CREATE INDEX "idx_settlements_org_user" ON "final_settlements" USING btree ("org_id","user_id");--> statement-breakpoint
+CREATE INDEX "idx_settlements_status" ON "final_settlements" USING btree ("status");--> statement-breakpoint
+CREATE INDEX "idx_perf_reviews_org_user" ON "performance_reviews" USING btree ("org_id","user_id");--> statement-breakpoint
+CREATE INDEX "idx_perf_reviews_cycle" ON "performance_reviews" USING btree ("cycle");--> statement-breakpoint
+CREATE INDEX "idx_module_access_org_key" ON "module_access_rules" USING btree ("org_id","module_key");--> statement-breakpoint
 CREATE INDEX "idx_permissions_module" ON "permissions" USING btree ("module");--> statement-breakpoint
 CREATE INDEX "idx_role_permissions_role" ON "role_permissions" USING btree ("role_id");--> statement-breakpoint
-CREATE INDEX "idx_roles_org" ON "roles" USING btree ("org_id");
+CREATE INDEX "idx_roles_org" ON "roles" USING btree ("org_id");--> statement-breakpoint
+CREATE INDEX "idx_roles_org_rank" ON "roles" USING btree ("org_id","rank_level");--> statement-breakpoint
+CREATE INDEX "idx_user_roles_role" ON "user_roles" USING btree ("role_id");--> statement-breakpoint
+CREATE INDEX "idx_notifications_user_read" ON "notifications" USING btree ("user_id","is_read");--> statement-breakpoint
+CREATE INDEX "idx_notifications_user_created" ON "notifications" USING btree ("user_id","created_at");--> statement-breakpoint
+CREATE INDEX "idx_notifications_org_cat" ON "notifications" USING btree ("org_id","category");--> statement-breakpoint
+CREATE INDEX "idx_user_devices_user_active" ON "user_devices" USING btree ("user_id","is_active");--> statement-breakpoint
+CREATE INDEX "idx_user_devices_org" ON "user_devices" USING btree ("org_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "idx_user_devices_token" ON "user_devices" USING btree ("token");

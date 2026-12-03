@@ -314,6 +314,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         branchId: user.branchId,
         employeeCode: user.employeeCode,
         fullName: user.name,
+        gender: user.gender || undefined,
         email: user.email,
         phone: user.phone || "",
         avatarUrl: user.avatarUrl || undefined,

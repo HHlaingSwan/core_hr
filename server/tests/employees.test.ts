@@ -1,10 +1,14 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { buildApp } from '../src/app';
+import { db } from '../src/db/index';
+import { users } from '../src/db/schema/users';
 import type { FastifyInstance } from 'fastify';
 
 describe('Employees API Integration Pipeline', () => {
   let app: FastifyInstance;
   let adminToken: string;
+  let createdEmployeeId: string;
 
   beforeAll(async () => {
     app = buildApp();
@@ -23,6 +27,9 @@ describe('Employees API Integration Pipeline', () => {
   });
 
   afterAll(async () => {
+    if (createdEmployeeId) {
+      await db.delete(users).where(eq(users.id, createdEmployeeId));
+    }
     await app.close();
   });
 
@@ -94,6 +101,7 @@ describe('Employees API Integration Pipeline', () => {
 
     expect(res.statusCode).toBe(201);
     const body = res.json();
+    createdEmployeeId = body.employee.id;
     expect(body.message).toContain('Employee provisioned successfully');
     expect(body.employee.name).toBe(newEmployee.name);
     expect(body.employee.email).toBe(newEmployee.email);

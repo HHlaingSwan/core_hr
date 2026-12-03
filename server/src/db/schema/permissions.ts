@@ -3,6 +3,7 @@ import {
   uuid,
   text,
   boolean,
+  integer,
   timestamp,
   index,
   primaryKey,
@@ -33,12 +34,14 @@ export const roles = pgTable(
     orgId: uuid("org_id").references(() => organizations.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
     description: text("description"),
+    rankLevel: integer("rank_level").default(100).notNull(),
     isSystemDefault: boolean("is_system_default").default(false).notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
   },
   (table) => [
     index("idx_roles_org").on(table.orgId),
+    index("idx_roles_org_rank").on(table.orgId, table.rankLevel),
   ]
 );
 

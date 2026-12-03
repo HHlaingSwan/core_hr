@@ -15,7 +15,6 @@
     "start": "node dist/index.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
-    "db:superadmin": "tsx src/db/superadmin.ts",
     "db:seed": "tsx src/db/seed.ts",
     "db:sync-holidays": "tsx src/db/sync-holidays.ts",
     "db:studio": "drizzle-kit studio",

@@ -1,5 +1,5 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
-import { eq, and, desc, gte, lte, sql } from "drizzle-orm";
+import { eq, and, asc, desc, gte, lte, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/index";
 import {
   attendanceRecords,
@@ -1758,6 +1758,176 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     },
   );
 
+  type ManualAttendanceStatus = "present" | "late" | "half_day" | "remote" | "absent" | "on_leave";
+
+  const normalizeManualTime = (t?: string) => {
+    if (!t) return null;
+    const trimmed = t.trim();
+    if (!trimmed) return null;
+    return trimmed.length === 5 ? `${trimmed}:00` : trimmed;
+  };
+
+  async function upsertManualAttendanceRecord(
+    tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+    params: {
+      orgId?: string | null;
+      callerId: string;
+      targetUser: { id: string; name: string };
+      date: string;
+      clockInTime?: string;
+      clockOutTime?: string;
+      status?: ManualAttendanceStatus;
+      reason: string;
+    },
+  ) {
+    const clockIn = normalizeManualTime(params.clockInTime);
+    const clockOut = normalizeManualTime(params.clockOutTime);
+    let workMinutes = 0;
+    if (clockIn && clockOut) {
+      const [inH, inM] = clockIn.split(":").map(Number);
+      const [outH, outM] = clockOut.split(":").map(Number);
+      if (Number.isFinite(inH) && Number.isFinite(inM) && Number.isFinite(outH) && Number.isFinite(outM)) {
+        workMinutes = Math.max(0, (outH * 60 + outM) - (inH * 60 + inM));
+      }
+    }
+
+    const [existing] = await tx
+      .select()
+      .from(attendanceRecords)
+      .where(and(eq(attendanceRecords.userId, params.targetUser.id), eq(attendanceRecords.date, params.date)))
+      .limit(1);
+
+    let record;
+    if (existing) {
+      const [updated] = await tx
+        .update(attendanceRecords)
+        .set({
+          clockInTime: clockIn ?? existing.clockInTime,
+          clockOutTime: clockOut ?? existing.clockOutTime,
+          status: params.status ?? existing.status,
+          workMinutes: clockIn && clockOut ? workMinutes : existing.workMinutes,
+          source: "manual",
+          isRegularized: true,
+          regularizedBy: params.callerId,
+          regularizeReason: params.reason,
+          updatedAt: new Date(),
+        })
+        .where(eq(attendanceRecords.id, existing.id))
+        .returning();
+      record = updated;
+    } else {
+      const [created] = await tx
+        .insert(attendanceRecords)
+        .values({
+          orgId: params.orgId || null,
+          userId: params.targetUser.id,
+          date: params.date,
+          clockInTime: clockIn,
+          clockOutTime: clockOut,
+          status: params.status || "present",
+          workMinutes,
+          locationName: "HR Manual Override",
+          source: "manual",
+          approvalStatus: "approved",
+          isRegularized: true,
+          regularizedBy: params.callerId,
+          regularizeReason: params.reason,
+        })
+        .returning();
+      record = created;
+    }
+
+    await tx.insert(attendanceAuditLogs).values({
+      orgId: params.orgId || null,
+      actorId: params.callerId,
+      targetUserId: params.targetUser.id,
+      action: "MANUAL_ATTENDANCE_OVERRIDE",
+      severity: "warning",
+      comment: `HR manual override for ${params.targetUser.name} (${params.date}): ${params.reason}`,
+      metadata: JSON.stringify({
+        date: params.date,
+        clockInTime: clockIn,
+        clockOutTime: clockOut,
+        status: params.status || record.status,
+      }),
+    });
+
+    return record;
+  }
+
+  // 12b. Employee Full-Month Attendance History (Admin / HR / Manager / Self)
+  app.get<{
+    Params: { userId: string };
+    Querystring: { month?: string };
+  }>(
+    "/employee/:userId",
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const { userId } = request.params;
+      const callerId = request.user.userId;
+      const callerRole = request.user.role?.toLowerCase();
+      const orgId = request.user.orgId;
+
+      const [targetUser] = await db
+        .select({ id: users.id, managerId: users.managerId })
+        .from(users)
+        .where(and(eq(users.id, userId), orgId ? eq(users.orgId, orgId) : undefined))
+        .limit(1);
+
+      if (!targetUser) {
+        return reply.status(404).send({ message: "Employee not found" });
+      }
+
+      const isSelf = callerId === userId;
+      const isPrivileged = ["admin", "hr", "finance", "payroll", "c_level", "director"].includes(callerRole || "");
+      const isDirectManager = callerRole === "manager" && targetUser.managerId === callerId;
+      if (!isSelf && !isPrivileged && !isDirectManager) {
+        return reply.status(403).send({ message: "Access denied for this employee's attendance" });
+      }
+
+      const now = new Date();
+      const defaultMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+      const month = request.query?.month && /^\d{4}-\d{2}$/.test(request.query.month) ? request.query.month : defaultMonth;
+      const [yearNum, monthNum] = month.split("-").map(Number);
+      const lastDay = new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate();
+      const startDate = `${month}-01`;
+      const endDate = `${month}-${String(lastDay).padStart(2, "0")}`;
+
+      const rows = await db
+        .select()
+        .from(attendanceRecords)
+        .where(
+          and(
+            eq(attendanceRecords.userId, userId),
+            gte(attendanceRecords.date, startDate),
+            lte(attendanceRecords.date, endDate),
+          ),
+        )
+        .orderBy(asc(attendanceRecords.date));
+
+      return reply.send({
+        userId,
+        month,
+        records: rows.map((r) => ({
+          id: r.id,
+          userId: r.userId,
+          date: r.date,
+          status: r.status,
+          clockInTime: formatTimeString(r.clockInTime) || null,
+          clockOutTime: formatTimeString(r.clockOutTime) || null,
+          rawClockIn: r.clockInTime,
+          rawClockOut: r.clockOutTime,
+          workMinutes: r.workMinutes,
+          locationName: r.locationName,
+          note: r.note,
+          regularizeReason: r.regularizeReason,
+          isRegularized: r.isRegularized,
+          source: r.source,
+        })),
+      });
+    },
+  );
+
   // 13. HR Manual Override (Add / Edit attendance log with mandatory reason & audit trail)
   app.post<{
     Body: {
@@ -1765,7 +1935,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       date: string;
       clockInTime?: string;
       clockOutTime?: string;
-      status?: "present" | "late" | "half_day" | "remote" | "absent" | "on_leave";
+      status?: ManualAttendanceStatus;
       reason: string;
     };
   }>(
@@ -1782,20 +1952,6 @@ export const attendanceRoutes: FastifyPluginAsync = async (
         });
       }
 
-      const normalizeTime = (t?: string) => {
-        if (!t) return null;
-        return t.length === 5 ? `${t}:00` : t;
-      };
-
-      const clockIn = normalizeTime(body.clockInTime);
-      const clockOut = normalizeTime(body.clockOutTime);
-      let workMinutes = 0;
-      if (clockIn && clockOut) {
-        const [inH, inM] = clockIn.split(":").map(Number);
-        const [outH, outM] = clockOut.split(":").map(Number);
-        workMinutes = Math.max(0, (outH * 60 + outM) - (inH * 60 + inM));
-      }
-
       const [targetUser] = await db
         .select({ id: users.id, name: users.name })
         .from(users)
@@ -1806,74 +1962,109 @@ export const attendanceRoutes: FastifyPluginAsync = async (
         return reply.status(404).send({ message: "Employee not found" });
       }
 
-      const result = await db.transaction(async (tx) => {
-        const [existing] = await tx
-          .select()
-          .from(attendanceRecords)
-          .where(and(eq(attendanceRecords.userId, body.userId), eq(attendanceRecords.date, body.date)))
-          .limit(1);
-
-        let record;
-        if (existing) {
-          const [updated] = await tx
-            .update(attendanceRecords)
-            .set({
-              clockInTime: clockIn ?? existing.clockInTime,
-              clockOutTime: clockOut ?? existing.clockOutTime,
-              status: body.status ?? existing.status,
-              workMinutes: clockIn && clockOut ? workMinutes : existing.workMinutes,
-              source: "manual",
-              isRegularized: true,
-              regularizedBy: callerId,
-              regularizeReason: body.reason.trim(),
-              updatedAt: new Date(),
-            })
-            .where(eq(attendanceRecords.id, existing.id))
-            .returning();
-          record = updated;
-        } else {
-          const [created] = await tx
-            .insert(attendanceRecords)
-            .values({
-              orgId: orgId || null,
-              userId: body.userId,
-              date: body.date,
-              clockInTime: clockIn,
-              clockOutTime: clockOut,
-              status: body.status || "present",
-              workMinutes,
-              locationName: "HR Manual Override",
-              source: "manual",
-              approvalStatus: "approved",
-              isRegularized: true,
-              regularizedBy: callerId,
-              regularizeReason: body.reason.trim(),
-            })
-            .returning();
-          record = created;
-        }
-
-        await tx.insert(attendanceAuditLogs).values({
-          orgId: orgId || null,
-          actorId: callerId,
-          targetUserId: body.userId,
-          action: "MANUAL_ATTENDANCE_OVERRIDE",
-          severity: "warning",
-          comment: `HR manual override for ${targetUser.name} (${body.date}): ${body.reason.trim()}`,
-          metadata: JSON.stringify({
-            date: body.date,
-            clockInTime: clockIn,
-            clockOutTime: clockOut,
-            status: body.status || record.status,
-          }),
-        });
-
-        return record;
-      });
+      const result = await db.transaction((tx) =>
+        upsertManualAttendanceRecord(tx, {
+          orgId,
+          callerId,
+          targetUser,
+          date: body.date,
+          clockInTime: body.clockInTime,
+          clockOutTime: body.clockOutTime,
+          status: body.status,
+          reason: body.reason.trim(),
+        }),
+      );
 
       return reply.send({
         message: `Attendance log updated for ${targetUser.name}`,
         record: result,
+      });
+    },
+  );
+
+  // 14. Bulk Monthly Attendance Override / Excel Import (Atomic transaction)
+  app.post<{
+    Body: {
+      entries: Array<{
+        userId?: string;
+        employeeCode?: string;
+        date: string;
+        clockInTime?: string;
+        clockOutTime?: string;
+        status?: ManualAttendanceStatus;
+        reason?: string;
+      }>;
+      defaultReason?: string;
+    };
+  }>(
+    "/bulk-override",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["attendance:manage"])] },
+    async (request, reply) => {
+      const callerId = request.user.userId;
+      const orgId = request.user.orgId;
+      const { entries = [], defaultReason } = request.body || {};
+
+      if (!Array.isArray(entries) || entries.length === 0) {
+        return reply.status(400).send({ message: "At least one attendance entry is required" });
+      }
+
+      const userIds = Array.from(new Set(entries.map((e) => e.userId).filter((v): v is string => Boolean(v))));
+      const empCodes = Array.from(new Set(entries.map((e) => e.employeeCode?.trim()).filter((v): v is string => Boolean(v))));
+
+      const matchedById = userIds.length
+        ? await db
+            .select({ id: users.id, name: users.name, employeeCode: users.employeeCode })
+            .from(users)
+            .where(and(inArray(users.id, userIds), orgId ? eq(users.orgId, orgId) : undefined))
+        : [];
+      const matchedByCode = empCodes.length
+        ? await db
+            .select({ id: users.id, name: users.name, employeeCode: users.employeeCode })
+            .from(users)
+            .where(and(inArray(users.employeeCode, empCodes), orgId ? eq(users.orgId, orgId) : undefined))
+        : [];
+
+      const userById = new Map(matchedById.map((u) => [u.id, u]));
+      const userByCode = new Map(matchedByCode.map((u) => [u.employeeCode.toLowerCase(), u]));
+
+      const errors: string[] = [];
+      let updatedCount = 0;
+
+      await db.transaction(async (tx) => {
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          const targetUser =
+            (entry.userId ? userById.get(entry.userId) : undefined) ??
+            (entry.employeeCode ? userByCode.get(entry.employeeCode.trim().toLowerCase()) : undefined);
+
+          if (!targetUser) {
+            errors.push(`Row ${i + 1}: Employee not found`);
+            continue;
+          }
+          if (!entry.date || !/^\d{4}-\d{2}-\d{2}$/.test(entry.date)) {
+            errors.push(`Row ${i + 1}: Invalid date "${entry.date || ""}" (expected YYYY-MM-DD)`);
+            continue;
+          }
+
+          await upsertManualAttendanceRecord(tx, {
+            orgId,
+            callerId,
+            targetUser,
+            date: entry.date,
+            clockInTime: entry.clockInTime,
+            clockOutTime: entry.clockOutTime,
+            status: entry.status || "present",
+            reason: entry.reason?.trim() || defaultReason?.trim() || "Monthly attendance import",
+          });
+          updatedCount += 1;
+        }
+      });
+
+      return reply.send({
+        message: `Updated ${updatedCount} attendance record(s)`,
+        updatedCount,
+        skippedCount: errors.length,
+        errors,
       });
     },
   );

@@ -5,22 +5,8 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1795412033875,
-      "tag": "0000_mean_gamma_corps",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "7",
-      "when": 1796016665942,
-      "tag": "0001_nappy_garia",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1796110284590,
-      "tag": "0002_lame_zodiak",
+      "when": 1796207411178,
+      "tag": "0000_workhub_baseline",
       "breakpoints": true
     }
   ]

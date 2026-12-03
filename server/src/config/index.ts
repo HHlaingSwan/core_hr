@@ -8,7 +8,7 @@ export const config = {
   nodeEnv: process.env.NODE_ENV || "development",
   databaseUrl:
     process.env.DATABASE_URL ||
-    "postgres://postgres:postgrespassword@localhost:5432/omni_hr_db",
+    "postgres://postgres:postgrespassword@localhost:5432/workhub",
   redisUrl:
     process.env.REDIS_URL || "redis://localhost:6379",
   jwtSecret:

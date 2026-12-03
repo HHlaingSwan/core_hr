@@ -2,12 +2,14 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { eq, and } from 'drizzle-orm';
 import { buildApp } from '../src/app';
 import { db } from '../src/db/index';
-import { attendanceRecords, attendancePunches } from '../src/db/schema/attendance';
+import { attendanceRecords, attendancePunches, attendanceRegularizations } from '../src/db/schema/attendance';
 import type { FastifyInstance } from 'fastify';
 
 describe('Attendance API Integration Pipeline', () => {
   let app: FastifyInstance;
   let adminToken: string;
+  let createdProxyRecordId: string;
+  let createdProxyPunchId: string;
 
   beforeAll(async () => {
     app = buildApp();
@@ -26,6 +28,18 @@ describe('Attendance API Integration Pipeline', () => {
   });
 
   afterAll(async () => {
+    if (createdRegularizationId) {
+      await db.delete(attendanceRegularizations).where(eq(attendanceRegularizations.id, createdRegularizationId));
+    }
+    if (createdProxyPunchId) {
+      await db.delete(attendancePunches).where(eq(attendancePunches.id, createdProxyPunchId));
+    }
+    if (createdProxyRecordId) {
+      await db.delete(attendanceRecords).where(eq(attendanceRecords.id, createdProxyRecordId));
+    }
+    await db
+      .delete(attendanceRecords)
+      .where(and(eq(attendanceRecords.date, testDate), eq(attendanceRecords.isRegularized, true)));
     await app.close();
   });
 
@@ -226,6 +240,8 @@ describe('Attendance API Integration Pipeline', () => {
 
     expect(punchRes.statusCode).toBe(200);
     const body = punchRes.json();
+    createdProxyRecordId = body.attendanceRecord.id;
+    createdProxyPunchId = body.punch.id;
     expect(body.message).toContain('check-in');
     expect(body.attendanceRecord).toBeDefined();
     expect(body.attendanceRecord.locationName).toBe(selectedBranch.name);

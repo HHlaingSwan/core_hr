@@ -8,7 +8,7 @@ export default defineConfig({
   out: "./src/db/migrations",
   dialect: "postgresql",
   dbCredentials: {
-    url: process.env.DATABASE_URL || "postgres://postgres:postgrespassword@localhost:5432/omni_hr_db",
+    url: process.env.DATABASE_URL || "postgres://postgres:postgrespassword@localhost:5432/workhub",
   },
   verbose: true,
   strict: true,

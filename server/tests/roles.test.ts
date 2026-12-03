@@ -15,6 +15,7 @@ describe("Dynamic Roles & Permissions Integration Pipeline", () => {
   let customRoleId: string;
   let secondRoleId: string;
   let defaultRoleId: string;
+  let createdEmployeeId: string;
 
   beforeAll(async () => {
     app = buildApp();
@@ -88,7 +89,10 @@ describe("Dynamic Roles & Permissions Integration Pipeline", () => {
   });
 
   afterAll(async () => {
-    // Cleanup custom roles if still present
+    // Cleanup created test employee and custom roles if still present
+    if (createdEmployeeId) {
+      await db.delete(users).where(eq(users.id, createdEmployeeId));
+    }
     if (customRoleId) {
       await db.delete(roles).where(eq(roles.id, customRoleId));
     }
@@ -296,6 +300,7 @@ describe("Dynamic Roles & Permissions Integration Pipeline", () => {
 
     expect(res.statusCode).toBe(201);
     const body = res.json();
+    createdEmployeeId = body.employee.id;
     expect(body.message).toContain("Employee provisioned successfully");
     expect(body.employee.name).toBe(newEmployeePayload.name);
     expect(body.employee.roleId).toBe(customRoleId);
