@@ -9,7 +9,6 @@ services:
   - type: web
     runtime: docker
     name: work-hub-server
-    rootDir: server
     dockerfilePath: ./Dockerfile
     plan: free
     region: singapore
