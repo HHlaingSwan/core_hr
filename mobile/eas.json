@@ -16,17 +16,13 @@
       "android": {
         "buildType": "apk"
       },
-      "env": {
-        "EXPO_PUBLIC_API_URL": "https://your-omni-hr-api.onrender.com/api"
-      }
+      "environment": "preview"
     },
     "production": {
       "android": {
         "buildType": "app-bundle"
       },
-      "env": {
-        "EXPO_PUBLIC_API_URL": "https://your-omni-hr-api.onrender.com/api"
-      }
+      "environment": "production"
     }
   }
 }

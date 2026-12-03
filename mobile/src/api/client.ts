@@ -12,31 +12,52 @@ import {
   syncBiometricRefreshToken,
 } from "./tokenStorage";
 
-// Smart resolution for the Fastify Node.js Web API URL
+const DEV_API_PORT = 5050;
+const API_PATH = "/api";
+
+const MISSING_API_URL_MESSAGE =
+  "EXPO_PUBLIC_API_URL is not configured. Set it to the full API base URL " +
+  "(for example https://your-api.example.com/api) before building a release. " +
+  "In local development it can be omitted so the Expo Metro host is auto-detected.";
+
+// Resolves the Fastify Web API URL.
+// - Release builds require EXPO_PUBLIC_API_URL, so no production host is hardcoded.
+// - Development falls back to the Metro bundler host or the Android emulator loopback.
 export function resolveApiBaseUrl(): string {
-  // 1. Explicit override if provided in .env
-  if (process.env.EXPO_PUBLIC_API_URL) {
-    return process.env.EXPO_PUBLIC_API_URL;
+  // EXPO_PUBLIC_* values are inlined at build time; restart Metro after changing .env.
+  const explicitUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
+
+  if (explicitUrl) {
+    if (!/^https?:\/\//i.test(explicitUrl)) {
+      throw new Error(
+        `EXPO_PUBLIC_API_URL must be an absolute http(s) URL, received "${explicitUrl}".`,
+      );
+    }
+    // Normalize so callers can safely append paths like "/auth/login".
+    return explicitUrl.replace(/\/+$/, "");
   }
 
-  // 2. Smart auto-detection via Expo Metro Bundler host
-  // In Expo Go or development client, hostUri is "<pc-ip>:<metro-port>" (e.g. "192.168.1.4:8081")
-  const hostUri =
-    Constants.expoConfig?.hostUri ||
-    (Constants as any).manifest2?.extra?.expoClient?.hostUri ||
-    (Constants as any).manifest?.debuggerHost;
+  if (__DEV__) {
+    // In Expo Go or a development client, hostUri is "<pc-ip>:<metro-port>"
+    // (for example "192.168.1.4:8081").
+    const hostUri =
+      Constants.expoConfig?.hostUri ||
+      (Constants as any).manifest2?.extra?.expoClient?.hostUri ||
+      (Constants as any).manifest?.debuggerHost;
 
-  const metroHost = hostUri ? hostUri.split(":")[0] : null;
+    const metroHost = hostUri ? hostUri.split(":")[0] : null;
 
-  if (metroHost) {
-    return `http://${metroHost}:5050/api`;
+    if (metroHost) {
+      return `http://${metroHost}:${DEV_API_PORT}${API_PATH}`;
+    }
+
+    if (Platform.OS === "android") {
+      return `http://10.0.2.2:${DEV_API_PORT}${API_PATH}`;
+    }
   }
 
-  // 3. Platform fallbacks
-  if (Platform.OS === "android") {
-    return "http://10.0.2.2:5050/api";
-  }
-  return "http://localhost:5050/api";
+  // Never silently fall back to an emulator loopback or a stale host in a release build.
+  throw new Error(MISSING_API_URL_MESSAGE);
 }
 
 export const API_BASE_URL = resolveApiBaseUrl();
@@ -108,6 +129,7 @@ async function refreshAccessToken(): Promise<string | null> {
   return refreshPromise;
 }
 
+// eslint-disable-next-line import/no-named-as-default-member
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
   timeout: 15000,
@@ -121,9 +143,8 @@ export const apiClient = axios.create({
 // Interceptor to automatically attach JWT Bearer token and ensure fresh Base URL
 apiClient.interceptors.request.use(
   async (config: InternalAxiosRequestConfig) => {
-    // If baseURL is defaulting to 10.0.2.2 but metroHost is detected, update dynamically
-    const currentBase = resolveApiBaseUrl();
-    config.baseURL = currentBase;
+    // Re-resolve in development so a changed LAN host is picked up without a reload.
+    config.baseURL = resolveApiBaseUrl();
 
     try {
       const token = await getAccessToken();
