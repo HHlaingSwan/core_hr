@@ -6,6 +6,7 @@ import { db } from "../../db/index";
 import { users, refreshTokens, departments } from "../../db/schema/users";
 import { organizations } from "../../db/schema/organizations";
 import { officeLocations } from "../../db/schema/attendance";
+import { validateAvatarUrl } from "../../utils/avatar";
 import {
   authenticate,
   getUserEffectivePermissions,
@@ -249,7 +250,10 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
     }
 
     if (password) {
-      const isMatch = await bcrypt.compare(password, user.passwordHash);
+      const isMatch =
+        user.mustChangePassword && !user.passwordHash.startsWith("$2")
+          ? password === user.passwordHash
+          : await bcrypt.compare(password, user.passwordHash);
       if (!isMatch) {
         return reply.status(401).send({ message: "Invalid email or password" });
       }
@@ -402,18 +406,9 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
     const userId = request.user.userId;
     const { phone, currentAddress, avatarUrl } = request.body || {};
 
-    if (
-      avatarUrl !== undefined &&
-      avatarUrl !== "" &&
-      !avatarUrl.startsWith("http://") &&
-      !avatarUrl.startsWith("https://") &&
-      !avatarUrl.startsWith("data:image/")
-    ) {
-      return reply.status(400).send({ message: "Invalid avatarUrl format" });
-    }
-
-    if (avatarUrl && avatarUrl.length > 1_500_000) {
-      return reply.status(400).send({ message: "Profile photo is too large (max ~1MB)" });
+    const avatarError = validateAvatarUrl(avatarUrl);
+    if (avatarError) {
+      return reply.status(400).send({ message: avatarError });
     }
 
     const updatePayload: Record<string, any> = { updatedAt: new Date() };

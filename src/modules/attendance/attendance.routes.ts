@@ -128,7 +128,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
   app.addHook("preHandler", authenticate);
 
   // 1. Get Organization Branches / Offices for Map & Geofence
-  app.get("/branches", async (request, reply) => {
+  app.get<{ Querystring: { includeInactive?: string } }>("/branches", async (request, reply) => {
     const orgId = request.user.orgId;
     if (!orgId) {
       return reply
@@ -136,14 +136,18 @@ export const attendanceRoutes: FastifyPluginAsync = async (
         .send({ message: "No organization associated with user" });
     }
 
+    const includeInactive = request.query?.includeInactive === "true";
+
     const branches = await db
       .select()
       .from(officeLocations)
       .where(
-        and(
-          eq(officeLocations.orgId, orgId),
-          eq(officeLocations.isActive, true),
-        ),
+        includeInactive
+          ? eq(officeLocations.orgId, orgId)
+          : and(
+              eq(officeLocations.orgId, orgId),
+              eq(officeLocations.isActive, true),
+            ),
       );
 
     return reply.send(branches);
@@ -168,8 +172,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (
         return reply.status(400).send({ message: "Organization ID is required" });
       }
       const { name, code, latitude, longitude, radiusMeters = 200, address } = request.body || {};
-      if (!name?.trim() || latitude === undefined || longitude === undefined) {
-        return reply.status(400).send({ message: "name, latitude, and longitude are required" });
+      if (!name?.trim() || latitude === undefined || longitude === undefined || !address?.trim()) {
+        return reply.status(400).send({ message: "name, latitude, longitude, and address are required" });
       }
 
       const [created] = await db
@@ -261,6 +265,88 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     },
   );
 
+  // 1d-2. Resolve shortened Google Maps URLs to coordinates (SSRF-safe allowlist)
+  app.post<{ Body: { url?: string } }>(
+    "/resolve-map-link",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["shifts:manage"])] },
+    async (request, reply) => {
+      const rawUrl = request.body?.url?.trim();
+      if (!rawUrl) {
+        return reply.status(400).send({ message: "URL is required" });
+      }
+
+      const ALLOWED_HOSTS = new Set([
+        "maps.app.goo.gl",
+        "goo.gl",
+        "www.google.com",
+        "google.com",
+        "maps.google.com",
+      ]);
+
+      const extractCoords = (targetUrl: string): { latitude: number; longitude: number } | null => {
+        const patterns = [
+          /@(-?\d+\.\d+),(-?\d+\.\d+)/,
+          /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
+          /[?&](?:q|ll|query)=(-?\d+\.\d+),(-?\d+\.\d+)/,
+        ];
+        for (const pattern of patterns) {
+          const match = targetUrl.match(pattern);
+          if (match) {
+            const latitude = Number(match[1]);
+            const longitude = Number(match[2]);
+            if (
+              Number.isFinite(latitude) &&
+              Number.isFinite(longitude) &&
+              latitude >= -90 &&
+              latitude <= 90 &&
+              longitude >= -180 &&
+              longitude <= 180
+            ) {
+              return { latitude, longitude };
+            }
+          }
+        }
+        return null;
+      };
+
+      let currentUrl = rawUrl;
+      for (let hop = 0; hop < 4; hop++) {
+        let parsed: URL;
+        try {
+          parsed = new URL(currentUrl);
+        } catch {
+          return reply.status(400).send({ message: "Invalid map URL" });
+        }
+
+        if (parsed.protocol !== "https:" || !ALLOWED_HOSTS.has(parsed.hostname.toLowerCase())) {
+          return reply.status(400).send({ message: "Only Google Maps links are supported" });
+        }
+
+        const direct = extractCoords(currentUrl);
+        if (direct) {
+          return reply.send({ ...direct, resolvedUrl: currentUrl });
+        }
+
+        const res = await fetch(currentUrl, {
+          method: "GET",
+          redirect: "manual",
+          headers: { "User-Agent": "WorkHub-MapResolver/1.0" },
+        });
+        const location = res.headers.get("location");
+        if (!location) {
+          break;
+        }
+        currentUrl = new URL(location, currentUrl).toString();
+      }
+
+      const finalCoords = extractCoords(currentUrl);
+      if (!finalCoords) {
+        return reply.status(422).send({ message: "Could not extract coordinates from that Google Maps link" });
+      }
+      return reply.send({ ...finalCoords, resolvedUrl: currentUrl });
+    },
+  );
+
   // 1e. Get Organization Shifts & Default Fixed Shift Config
   app.get("/shifts", async (request, reply) => {
     const orgId = request.user.orgId;
@@ -343,16 +429,177 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     },
   );
 
+  // 1g. Create a Shift
+  app.post<{
+    Body: {
+      name: string;
+      startTime: string;
+      endTime: string;
+      gracePeriodMinutes?: number;
+      halfDayThresholdMinutes?: number;
+      workingDays?: string[];
+      breakMinutes?: number;
+      isDefault?: boolean;
+    };
+  }>(
+    "/shifts",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["shifts:manage"])] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "Organization ID is required" });
+      }
+      const body = request.body || {};
+      if (!body.name?.trim() || !body.startTime || !body.endTime) {
+        return reply.status(400).send({ message: "name, startTime, and endTime are required" });
+      }
+
+      const existingShifts = await db
+        .select({ id: shifts.id })
+        .from(shifts)
+        .where(eq(shifts.orgId, orgId))
+        .limit(1);
+
+      const shouldBeDefault = Boolean(body.isDefault) || existingShifts.length === 0;
+
+      const created = await db.transaction(async (tx) => {
+        if (shouldBeDefault) {
+          await tx.update(shifts).set({ isDefault: false }).where(eq(shifts.orgId, orgId));
+        }
+        const [inserted] = await tx
+          .insert(shifts)
+          .values({
+            orgId,
+            name: body.name.trim(),
+            startTime: body.startTime,
+            endTime: body.endTime,
+            gracePeriodMinutes: Math.max(0, Number(body.gracePeriodMinutes) ?? 15),
+            halfDayThresholdMinutes: Math.max(15, Number(body.halfDayThresholdMinutes) ?? 120),
+            workingDays:
+              Array.isArray(body.workingDays) && body.workingDays.length > 0
+                ? body.workingDays
+                : DEFAULT_SHIFT_CONFIG.workingDays,
+            breakMinutes: Math.max(0, Number(body.breakMinutes) ?? 60),
+            isDefault: shouldBeDefault,
+          })
+          .returning();
+        return inserted;
+      });
+
+      return reply.status(201).send(created);
+    },
+  );
+
+  // 1h. Update a Shift by ID
+  app.put<{
+    Params: { id: string };
+    Body: {
+      name?: string;
+      startTime?: string;
+      endTime?: string;
+      gracePeriodMinutes?: number;
+      halfDayThresholdMinutes?: number;
+      workingDays?: string[];
+      breakMinutes?: number;
+      isDefault?: boolean;
+    };
+  }>(
+    "/shifts/:id",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["shifts:manage"])] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "Organization ID is required" });
+      }
+      const { id } = request.params;
+      const body = request.body || {};
+
+      const [existing] = await db
+        .select()
+        .from(shifts)
+        .where(and(eq(shifts.id, id), eq(shifts.orgId, orgId)))
+        .limit(1);
+
+      if (!existing) {
+        return reply.status(404).send({ message: "Shift not found" });
+      }
+
+      const updated = await db.transaction(async (tx) => {
+        if (body.isDefault) {
+          await tx.update(shifts).set({ isDefault: false }).where(eq(shifts.orgId, orgId));
+        }
+        const [row] = await tx
+          .update(shifts)
+          .set({
+            name: body.name?.trim() || existing.name,
+            startTime: body.startTime || existing.startTime,
+            endTime: body.endTime || existing.endTime,
+            gracePeriodMinutes:
+              body.gracePeriodMinutes !== undefined
+                ? Math.max(0, Number(body.gracePeriodMinutes) || 0)
+                : existing.gracePeriodMinutes,
+            halfDayThresholdMinutes:
+              body.halfDayThresholdMinutes !== undefined
+                ? Math.max(15, Number(body.halfDayThresholdMinutes) || 120)
+                : existing.halfDayThresholdMinutes,
+            workingDays:
+              Array.isArray(body.workingDays) && body.workingDays.length > 0
+                ? body.workingDays
+                : existing.workingDays,
+            breakMinutes:
+              body.breakMinutes !== undefined
+                ? Math.max(0, Number(body.breakMinutes) || 0)
+                : existing.breakMinutes,
+            isDefault: body.isDefault !== undefined ? Boolean(body.isDefault) : existing.isDefault,
+          })
+          .where(and(eq(shifts.id, id), eq(shifts.orgId, orgId)))
+          .returning();
+        return row;
+      });
+
+      return reply.send(updated);
+    },
+  );
+
+  // 1i. Delete a Shift by ID
+  app.delete<{ Params: { id: string } }>(
+    "/shifts/:id",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["shifts:manage"])] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "Organization ID is required" });
+      }
+      const { id } = request.params;
+
+      const [existing] = await db
+        .select()
+        .from(shifts)
+        .where(and(eq(shifts.id, id), eq(shifts.orgId, orgId)))
+        .limit(1);
+
+      if (!existing) {
+        return reply.status(404).send({ message: "Shift not found" });
+      }
+      if (existing.isDefault) {
+        return reply.status(400).send({ message: "Cannot delete the default shift. Set another shift as default first." });
+      }
+
+      await db.delete(shifts).where(and(eq(shifts.id, id), eq(shifts.orgId, orgId)));
+      return reply.send({ message: "Shift deleted", id });
+    },
+  );
+
   // 2. Attendance Summary (Optimized with Database SQL Aggregations)
   app.get("/summary", async (request, reply) => {
     const userId = request.user.userId;
     const now = new Date();
     const today = now.toISOString().split("T")[0];
-    const year = now.getFullYear();
-    const month = now.getMonth(); // 0-indexed
+    const year = now.getUTCFullYear();
+    const month = now.getUTCMonth(); // 0-indexed; same calendar as today's ISO date
 
-    const startOfMonth = new Date(year, month, 1).toISOString().split("T")[0];
-    const endOfMonth = new Date(year, month + 1, 0).toISOString().split("T")[0];
+    const startOfMonth = new Date(Date.UTC(year, month, 1)).toISOString().split("T")[0];
+    const endOfMonth = new Date(Date.UTC(year, month + 1, 0)).toISOString().split("T")[0];
 
     // Single indexed query for today's punch record
     const [todayRecord] = await db
@@ -397,8 +644,43 @@ export const attendanceRoutes: FastifyPluginAsync = async (
 
     const totalWorkHours = Number(((stats?.totalMinutes || 0) / 60).toFixed(1));
 
+    // Count this user's scheduled days in the month, including assignment changes
+    // and excluding holidays for their organization/branch. Keep the aggregation in SQL.
+    const workingDays = await db.execute<{ totalWorkingDays: number }>(sql`
+      select count(*)::int as "totalWorkingDays"
+      from generate_series(${startOfMonth}::date, ${endOfMonth}::date, interval '1 day') as days(work_day)
+      left join lateral (
+        select s.working_days
+        from shift_assignments sa
+        join shifts s on s.id = sa.shift_id
+        where sa.user_id = ${userId}
+          and s.org_id = ${request.user.orgId ?? null}
+          and sa.effective_from <= days.work_day
+          and (sa.effective_to is null or sa.effective_to >= days.work_day)
+        order by sa.effective_from desc
+        limit 1
+      ) assigned_shift on true
+      left join lateral (
+        select s.working_days
+        from shifts s
+        where s.org_id = ${request.user.orgId ?? null} and s.is_default = true
+        limit 1
+      ) default_shift on true
+      where lower(to_char(days.work_day, 'Dy')) = any(
+        coalesce(assigned_shift.working_days, default_shift.working_days,
+          array['mon', 'tue', 'wed', 'thu', 'fri']::text[])
+      )
+      and not exists (
+        select 1 from public_holidays holiday
+        join users employee on employee.id = ${userId}
+        where holiday.date = days.work_day
+          and holiday.org_id = employee.org_id
+          and (holiday.branch_id is null or holiday.branch_id = employee.branch_id)
+      )
+    `);
+
     return reply.send({
-      totalWorkingDays: 22,
+      totalWorkingDays: workingDays[0]?.totalWorkingDays ?? 0,
       presentDays: stats?.presentCount || 0,
       remoteDays: stats?.remoteCount || 0,
       absentDays: stats?.absentCount || 0,
@@ -506,6 +788,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       const conditions = [
         eq(attendanceRecords.orgId, orgId),
         eq(attendanceRecords.date, targetDate),
+        eq(users.isOrgAdmin, false),
       ];
 
       if (callerRole === "manager" && !request.user.isOrgAdmin) {
@@ -1674,7 +1957,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
             designation: users.designation,
           })
           .from(users)
-          .where(and(eq(users.orgId, orgId), eq(users.active, true))),
+          .where(and(eq(users.orgId, orgId), eq(users.active, true), eq(users.isOrgAdmin, false))),
         db
           .select()
           .from(attendanceRecords)

@@ -15,11 +15,13 @@ import { claimsRoutes } from "./modules/claims/claims.routes";
 import { rolesRoutes } from "./modules/roles/roles.routes";
 import { notificationsRoutes } from "./modules/notifications/notifications.routes";
 import { departmentsRoutes } from "./modules/departments/departments.routes";
+import { homeRoutes } from "./modules/home/home.routes";
 import { idempotencyPreHandler, saveIdempotencyRecord } from "./middleware/idempotency";
 
 
 export function buildApp() {
   const app = Fastify({
+    bodyLimit: 8 * 1024 * 1024, // 8 MiB to support up to 5MB base64 image payloads
     logger: {
       level: config.nodeEnv === "development" ? "info" : "warn",
     },
@@ -63,6 +65,7 @@ export function buildApp() {
   app.register(rolesRoutes, { prefix: "/api" });
   app.register(notificationsRoutes, { prefix: "/api/notifications" });
   app.register(departmentsRoutes, { prefix: "/api/departments" });
+  app.register(homeRoutes, { prefix: "/api/home" });
 
 
   // Centralized Error Handler: Unmask real PostgreSQL & validation errors

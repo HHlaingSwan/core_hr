@@ -20,6 +20,7 @@ export const departments = pgTable(
   {
     id: uuid("id").defaultRandom().primaryKey(),
     orgId: uuid("org_id").references(() => organizations.id, { onDelete: "cascade" }),
+    branchId: uuid("branch_id"),
     name: text("name").notNull(),
     code: text("code").notNull(),
     parentDepartmentId: uuid("parent_department_id"),

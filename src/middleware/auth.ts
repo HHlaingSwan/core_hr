@@ -37,7 +37,6 @@ export interface EffectivePermissionsResult {
   roleIds: string[];
   isCustomRole: boolean;
   isOrgAdmin: boolean;
-  hasDirectPermissions: boolean;
   hasExplicitPolicy: boolean;
   permissions: string[];
 }
@@ -66,7 +65,6 @@ export async function getUserEffectivePermissions(
       roleIds: [],
       isCustomRole: false,
       isOrgAdmin: false,
-      hasDirectPermissions: false,
       hasExplicitPolicy: false,
       permissions: [],
     };
@@ -119,7 +117,6 @@ export async function getUserEffectivePermissions(
     roleIds,
     isCustomRole,
     isOrgAdmin: Boolean(user.isOrgAdmin) || user.role === "org_admin",
-    hasDirectPermissions: false,
     hasExplicitPolicy,
     permissions: Array.from(permSet),
   };
@@ -139,7 +136,7 @@ export async function hasRoleOrPermission(
   userId: string,
   allowedRoles: string[],
   requiredPermissions: string[],
-  options?: { isJwtOrgAdmin?: boolean; fallbackOnEmptyRoleId?: boolean }
+  options?: { isJwtOrgAdmin?: boolean }
 ): Promise<boolean> {
   if (options?.isJwtOrgAdmin) {
     return true;
@@ -154,9 +151,9 @@ export async function hasRoleOrPermission(
     return true;
   }
 
-  // Strictly enforce explicit permissions when user has roleId/permissions,
-  // unless caller permits legacy role fallback when permissions haven't matched.
-  if (!effective.hasExplicitPolicy || options?.fallbackOnEmptyRoleId) {
+  // Strictly enforce explicit permissions; legacy roles remain a fallback only
+  // for accounts without an explicit policy.
+  if (!effective.hasExplicitPolicy) {
     return matchesBaseRole(effective.role, allowedRoles);
   }
 
@@ -209,15 +206,8 @@ export function authorize(roles: string[]) {
       return;
     }
 
-    // 3. Normalize roles (alias finance and payroll for backwards compatibility)
-    const userRole = request.user.role;
-    const normalizedUserRoles = [userRole];
-    if (userRole === "finance") normalizedUserRoles.push("payroll");
-    if (userRole === "payroll") normalizedUserRoles.push("finance");
-
-    const isAuthorized = roles.some((r) => normalizedUserRoles.includes(r));
-
-    if (!isAuthorized) {
+    // 3. Preserve the finance/payroll legacy alias in both authorization paths.
+    if (!matchesBaseRole(request.user.role, roles)) {
       return reply.status(403).send({
         statusCode: 403,
         error: "Forbidden",
@@ -231,8 +221,7 @@ export function authorize(roles: string[]) {
  * Strict Granular Permission Guard:
  * Grants access if:
  * 1. User is Organization Administrator (isOrgAdmin: true or role: 'org_admin')
- * 2. User has direct custom permission in users.permissions (e.g. ['notifications:send'])
- * 3. User's assigned role includes the required permission code
+ * 2. User's assigned role includes the required permission code
  */
 export function authorizePermission(permissionCodes: string | string[]) {
   const required = Array.isArray(permissionCodes) ? permissionCodes : [permissionCodes];
@@ -269,7 +258,7 @@ export function authorizePermission(permissionCodes: string | string[]) {
 
 /**
  * Hybrid PBAC Guard:
- * Checks effective permissions (direct + assigned roleId) first,
+ * Checks effective permissions from assigned roles first,
  * with safe fallback to base roles for legacy accounts without explicit policy.
  */
 export function authorizeRoleOrPermission(roles: string[], permissions: string[]) {

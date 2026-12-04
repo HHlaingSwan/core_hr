@@ -10,12 +10,15 @@ import * as schema from "./schema/index";
  * Runs independently of demo seed data and never promotes an existing tenant user.
  */
 async function provisionSuperAdmin() {
-  const targetEmail = process.env.SUPERADMIN_EMAIL || "superadmin@workhub.com";
+  const targetEmail = process.env.SUPERADMIN_EMAIL?.trim();
   const targetPassword = process.env.SUPERADMIN_PASSWORD;
+  if (!targetEmail) {
+    throw new Error("SUPERADMIN_EMAIL must be set.");
+  }
   if (!targetPassword || !targetPassword.trim()) {
     throw new Error("SUPERADMIN_PASSWORD must be set.");
   }
-
+  
   const client = postgres(config.databaseUrl, { max: 1 });
   const db = drizzle(client, { schema });
 
@@ -32,8 +35,13 @@ async function provisionSuperAdmin() {
       .where(eq(schema.users.email, targetEmail))
       .limit(1);
 
-    if (existing && (existing.role !== "superadmin" || existing.orgId !== null)) {
-      throw new Error("The specified email belongs to a non-platform-superadmin account.");
+    if (
+      existing &&
+      (existing.role !== "superadmin" || existing.orgId !== null)
+    ) {
+      throw new Error(
+        "The specified email belongs to a non-platform-superadmin account.",
+      );
     }
 
     const passwordHash = await bcrypt.hash(targetPassword, 10);
@@ -49,15 +57,19 @@ async function provisionSuperAdmin() {
           designation: "SaaS Platform SuperAdmin",
           updatedAt: new Date(),
         })
-        .where(and(
-          eq(schema.users.id, existing.id),
-          eq(schema.users.role, "superadmin"),
-          isNull(schema.users.orgId),
-        ))
+        .where(
+          and(
+            eq(schema.users.id, existing.id),
+            eq(schema.users.role, "superadmin"),
+            isNull(schema.users.orgId),
+          ),
+        )
         .returning({ email: schema.users.email });
 
       if (!updated) {
-        throw new Error("The account changed during provisioning; no update was made.");
+        throw new Error(
+          "The account changed during provisioning; no update was made.",
+        );
       }
       console.log(`✓ Platform SuperAdmin updated: ${updated.email}`);
     } else {
@@ -86,6 +98,9 @@ async function provisionSuperAdmin() {
 }
 
 provisionSuperAdmin().catch((err) => {
-  console.error("SuperAdmin provisioning error:", err instanceof Error ? err.message : "Unknown error");
+  console.error(
+    "SuperAdmin provisioning error:",
+    err instanceof Error ? err.message : "Unknown error",
+  );
   process.exitCode = 1;
 });

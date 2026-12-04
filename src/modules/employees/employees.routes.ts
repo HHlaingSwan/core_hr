@@ -1,12 +1,13 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
-import { eq, and, ilike, or, sql, inArray } from "drizzle-orm";
+import { eq, and, ilike, or, sql, inArray, lte, gte } from "drizzle-orm";
 import { db } from "../../db/index";
 import { users, departments, refreshTokens } from "../../db/schema/users";
 import { roles, rolePermissions, userRoles } from "../../db/schema/permissions";
-import { officeLocations } from "../../db/schema/attendance";
-import { leaveBalances, leavePolicies } from "../../db/schema/leaves";
+import { officeLocations, shifts, shiftAssignments, attendanceRecords } from "../../db/schema/attendance";
+import { leaveBalances, leavePolicies, leaveRequests } from "../../db/schema/leaves";
+import { validateAvatarUrl } from "../../utils/avatar";
 import {
   authenticate,
   authorizeRoleOrPermission,
@@ -119,7 +120,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     const limit = Math.min(Math.max(1, Number(request.query.limit) || 50), 100);
     const offset = Math.max(0, Number(request.query.offset) || 0);
 
-    const conditions = [eq(users.orgId, orgId)];
+    const conditions = [eq(users.orgId, orgId), eq(users.isOrgAdmin, false)];
 
     if (isDirectoryScope) {
       conditions.push(eq(users.active, true));
@@ -174,6 +175,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         avatarUrl: users.avatarUrl,
         role: users.role,
         roleId: users.roleId,
+        isOrgAdmin: users.isOrgAdmin,
         permissions: users.permissions,
         departmentId: users.departmentId,
         departmentName: users.departmentName,
@@ -212,6 +214,62 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       .orderBy(users.employeeCode)
       .limit(limit)
       .offset(offset);
+
+    // Directory visibility does not grant access to individual attendance or leave.
+    // Restrict the batch to the current page and to employees this caller may inspect.
+    const effective = isDirectoryScope
+      ? await getUserEffectivePermissions(request.user.userId)
+      : null;
+    const callerRole = effective?.role?.toLowerCase();
+    const canViewPresence = effective &&
+      effective.permissions.includes("attendance:view") &&
+      effective.permissions.includes("leaves:view");
+    const canViewOrgPresence = Boolean(canViewPresence && (
+      effective.isOrgAdmin ||
+      (effective.permissions.includes("employees:view") &&
+        ["admin", "hr", "director", "c_level", "finance", "payroll"].includes(callerRole || "")) ||
+      (effective.permissions.includes("employees:view") &&
+        effective.permissions.includes("attendance:approve") &&
+        effective.permissions.includes("leaves:approve"))
+    ));
+    const visiblePresenceIds = isDirectoryScope && canViewPresence
+      ? employeeList
+          .filter((emp) => canViewOrgPresence ||
+            (callerRole === "manager" && emp.managerId === request.user.userId))
+          .map((emp) => emp.id)
+      : [];
+    const today = new Date().toISOString().slice(0, 10);
+    const [dayRecords, dayLeaves] = await Promise.all([
+      visiblePresenceIds.length
+        ? db.select({
+            userId: attendanceRecords.userId,
+            status: attendanceRecords.status,
+            approvalStatus: attendanceRecords.approvalStatus,
+            clockInTime: attendanceRecords.clockInTime,
+            clockOutTime: attendanceRecords.clockOutTime,
+          }).from(attendanceRecords).where(and(
+            eq(attendanceRecords.orgId, orgId),
+            eq(attendanceRecords.date, today),
+            inArray(attendanceRecords.userId, visiblePresenceIds),
+          ))
+        : Promise.resolve([]),
+      visiblePresenceIds.length
+        ? db.select({
+            userId: leaveRequests.userId,
+            leaveType: leaveRequests.leaveType,
+            endDate: leaveRequests.endDate,
+          }).from(leaveRequests).where(and(
+            eq(leaveRequests.orgId, orgId),
+            eq(leaveRequests.status, "approved"),
+            lte(leaveRequests.startDate, today),
+            gte(leaveRequests.endDate, today),
+            inArray(leaveRequests.userId, visiblePresenceIds),
+          ))
+        : Promise.resolve([]),
+    ]);
+    const attendanceByUser = new Map(dayRecords.map((record) => [record.userId, record]));
+    const leaveByUser = new Map(dayLeaves.map((leave) => [leave.userId, leave]));
+    const visiblePresenceIdSet = new Set(visiblePresenceIds);
 
     // Batch-fetch multi-role assignments and resolved role permissions for returned employees
     const empIds = employeeList.map((e) => e.id);
@@ -295,6 +353,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           phone: emp.phone,
           avatarUrl: emp.avatarUrl,
           role: emp.role,
+          isOrgAdmin: emp.isOrgAdmin,
           rankLevel: computedRankLevel,
           departmentId: emp.departmentId,
           departmentName: emp.departmentName,
@@ -304,6 +363,12 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           managerId: emp.managerId,
           managerName: emp.managerName,
           active: emp.active,
+          ...(visiblePresenceIdSet.has(emp.id) ? {
+            todayPresence: {
+              attendance: attendanceByUser.get(emp.id) ?? null,
+              approvedLeave: leaveByUser.get(emp.id) ?? null,
+            },
+          } : {}),
         };
       }
 
@@ -419,6 +484,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       roleIds?: string[];
       departmentId?: string;
       branchId?: string;
+      shiftId?: string;
       designation?: string;
       managerId?: string;
       employmentType?: string;
@@ -439,6 +505,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       nrcNumber?: string;
       ssbNumber?: string;
       phone?: string;
+      avatarUrl?: string;
       bankName?: string;
       bankAccountHolderName?: string;
       bankAccountNumber?: string;
@@ -459,6 +526,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       roleIds,
       departmentId,
       branchId,
+      shiftId,
       designation,
       managerId,
       employmentType = "Full-time",
@@ -479,15 +547,22 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       nrcNumber,
       ssbNumber,
       phone,
+      avatarUrl,
       bankName,
       bankAccountHolderName,
       bankAccountNumber,
     } = request.body || {};
 
-    if (!name || !email || !employeeCode || !initialPassword) {
+    if (!name || !email || !employeeCode || !branchId || !departmentId || !shiftId) {
       return reply.status(400).send({
-        message: "name, email, employeeCode, and initialPassword are required",
+        message: "name, email, employeeCode, branchId, departmentId, and shiftId are required",
       });
+    }
+    const resolvedInitialPassword = initialPassword?.trim() || "password123";
+
+    const avatarError = validateAvatarUrl(avatarUrl);
+    if (avatarError) {
+      return reply.status(400).send({ message: avatarError });
     }
 
     // Check unique email
@@ -501,15 +576,38 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       return reply.status(409).send({ message: "An employee with this email already exists" });
     }
 
-    // Resolve department name
-    let resolvedDepartmentName: string | null = null;
-    if (departmentId) {
-      const [dept] = await db
-        .select()
-        .from(departments)
-        .where(eq(departments.id, departmentId))
-        .limit(1);
-      if (dept) resolvedDepartmentName = dept.name;
+    // Validate branch belongs to org
+    const [branch] = await db
+      .select({ id: officeLocations.id })
+      .from(officeLocations)
+      .where(and(eq(officeLocations.id, branchId), eq(officeLocations.orgId, orgId)))
+      .limit(1);
+
+    if (!branch) {
+      return reply.status(400).send({ message: "Selected office location does not belong to your organization." });
+    }
+
+    // Resolve and validate department belongs to org
+    const [dept] = await db
+      .select()
+      .from(departments)
+      .where(and(eq(departments.id, departmentId), eq(departments.orgId, orgId)))
+      .limit(1);
+
+    if (!dept) {
+      return reply.status(400).send({ message: "Selected department does not belong to your organization." });
+    }
+    const resolvedDepartmentName = dept.name;
+
+    // Validate shift belongs to org
+    const [shift] = await db
+      .select({ id: shifts.id })
+      .from(shifts)
+      .where(and(eq(shifts.id, shiftId), eq(shifts.orgId, orgId)))
+      .limit(1);
+
+    if (!shift) {
+      return reply.status(400).send({ message: "Selected shift does not belong to your organization." });
     }
 
     // Resolve manager name
@@ -529,7 +627,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       return reply.status(400).send({ message: "One or more selected roles do not belong to your organization." });
     }
 
-    const passwordHash = await bcrypt.hash(initialPassword, 10);
+    const passwordHash = resolvedInitialPassword;
 
     // Atomic employee creation, multi-role assignment & leave balance allocation via Drizzle Transaction
     const newEmployee = await db.transaction(async (tx) => {
@@ -544,7 +642,9 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           name,
           email,
           passwordHash,
+          tempPassword: resolvedInitialPassword,
           phone: phone || null,
+          avatarUrl: avatarUrl?.trim() || null,
           role: role.toLowerCase(),
           roleId: resolvedRoleIds[0] || null,
           permissions: null,
@@ -595,6 +695,13 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         .from(leavePolicies)
         .where(eq(leavePolicies.orgId, orgId));
       await tx.insert(leaveBalances).values(buildDefaultLeaveBalances(orgId, emp.id, currentYear, orgPolicies));
+
+      // 4. Assign shift in shift_assignments
+      await tx.insert(shiftAssignments).values({
+        userId: emp.id,
+        shiftId: shift.id,
+        effectiveFrom: emp.startDate || new Date().toISOString().split("T")[0],
+      });
 
       return emp;
     });
@@ -653,6 +760,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       emergencyContactPhone?: string | null;
       nrcNumber?: string | null;
       ssbNumber?: string | null;
+      avatarUrl?: string | null;
       bankName?: string | null;
       bankAccountHolderName?: string | null;
       bankAccountNumber?: string | null;
@@ -666,6 +774,11 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     const { id } = request.params;
     const orgId = request.user.orgId;
     const body = request.body || {};
+
+    const avatarError = validateAvatarUrl(body.avatarUrl);
+    if (avatarError) {
+      return reply.status(400).send({ message: avatarError });
+    }
 
     const [existing] = await db
       .select()
@@ -775,6 +888,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           emergencyContactPhone: body.emergencyContactPhone !== undefined ? body.emergencyContactPhone : existing.emergencyContactPhone,
           nrcNumber: body.nrcNumber !== undefined ? body.nrcNumber : existing.nrcNumber,
           ssbNumber: body.ssbNumber !== undefined ? body.ssbNumber : existing.ssbNumber,
+          avatarUrl: body.avatarUrl !== undefined ? (body.avatarUrl?.trim() || null) : existing.avatarUrl,
           bankName: body.bankName !== undefined ? body.bankName : existing.bankName,
           bankAccountHolderName: body.bankAccountHolderName !== undefined ? body.bankAccountHolderName : existing.bankAccountHolderName,
           bankAccountNumber: body.bankAccountNumber !== undefined ? body.bankAccountNumber : existing.bankAccountNumber,
@@ -842,6 +956,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         version: updated.version,
         name: updated.name,
         email: updated.email,
+        avatarUrl: updated.avatarUrl || undefined,
         role: updated.role,
         roleId: updated.roleId,
         roleIds: effectiveRoleIds,
@@ -880,6 +995,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         designation?: string;
         departmentName?: string;
         branchName?: string;
+        shiftName?: string;
         employmentType?: string;
         startDate?: string;
         probationEndDate?: string;
@@ -909,14 +1025,17 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       return reply.status(400).send({ message: "Maximum 500 employees per bulk import batch" });
     }
 
-    const [orgDepts, orgBranches, existingUsers] = await Promise.all([
+    const [orgDepts, orgBranches, orgShifts, existingUsers] = await Promise.all([
       db.select().from(departments).where(eq(departments.orgId, orgId)),
       db.select().from(officeLocations).where(eq(officeLocations.orgId, orgId)),
+      db.select().from(shifts).where(eq(shifts.orgId, orgId)),
       db.select({ id: users.id, email: users.email, employeeCode: users.employeeCode, name: users.name }).from(users),
     ]);
 
     const deptByName = new Map(orgDepts.map((d) => [d.name.toLowerCase(), d]));
     const branchByName = new Map(orgBranches.map((b) => [b.name.toLowerCase(), b]));
+    const shiftByName = new Map(orgShifts.map((s) => [s.name.toLowerCase(), s]));
+    const defaultShift = orgShifts.find((s) => s.isDefault) || orgShifts[0];
     const usedEmails = new Set(existingUsers.map((u) => u.email.toLowerCase()));
     const usedCodes = new Set(existingUsers.map((u) => u.employeeCode.toLowerCase()));
     const userByEmail = new Map(existingUsers.map((u) => [u.email.toLowerCase(), u]));
@@ -952,14 +1071,41 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           code = `EMP-${Math.floor(10000 + Math.random() * 89999)}`;
         }
 
+        const dept = row.departmentName ? deptByName.get(row.departmentName.trim().toLowerCase()) : undefined;
+        const branch = row.branchName ? branchByName.get(row.branchName.trim().toLowerCase()) : undefined;
+        const shift = row.shiftName
+          ? shiftByName.get(row.shiftName.trim().toLowerCase())
+          : defaultShift;
+
+        if (!branch) {
+          skipped.push({
+            row: rowNum,
+            email: cleanEmail,
+            reason: row.branchName ? `Office "${row.branchName}" not found` : "Missing required branchName (Office)",
+          });
+          continue;
+        }
+        if (!dept) {
+          skipped.push({
+            row: rowNum,
+            email: cleanEmail,
+            reason: row.departmentName ? `Department "${row.departmentName}" not found` : "Missing required departmentName (Department)",
+          });
+          continue;
+        }
+        if (!shift) {
+          skipped.push({
+            row: rowNum,
+            email: cleanEmail,
+            reason: row.shiftName ? `Shift "${row.shiftName}" not found` : "No shift available for organization",
+          });
+          continue;
+        }
+
         usedEmails.add(cleanEmail);
         usedCodes.add(code.toLowerCase());
 
-        const tempPassword = generateTempPassword();
-        const passwordHash = await bcrypt.hash(tempPassword, 10);
-
-        const dept = row.departmentName ? deptByName.get(row.departmentName.trim().toLowerCase()) : undefined;
-        const branch = row.branchName ? branchByName.get(row.branchName.trim().toLowerCase()) : undefined;
+        const tempPassword = "password123";
         const mgr =
           (row.managerEmail && userByEmail.get(row.managerEmail.trim().toLowerCase())) ||
           (row.managerCode && userByCode.get(row.managerCode.trim().toLowerCase())) ||
@@ -981,7 +1127,8 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
             employeeCode: code,
             name: cleanName,
             email: cleanEmail,
-            passwordHash,
+            passwordHash: tempPassword,
+            tempPassword,
             mustChangePassword: true,
             phone: row.phone?.trim() || null,
             role: (row.role || "employee").toLowerCase(),
@@ -1014,6 +1161,14 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           .returning({ id: users.id, name: users.name, email: users.email, employeeCode: users.employeeCode });
 
         await tx.insert(leaveBalances).values(buildDefaultLeaveBalances(orgId, inserted.id, currentYear, orgPolicies));
+
+        if (shift) {
+          await tx.insert(shiftAssignments).values({
+            userId: inserted.id,
+            shiftId: shift.id,
+            effectiveFrom: row.startDate || new Date().toISOString().split("T")[0],
+          });
+        }
 
         userByEmail.set(inserted.email.toLowerCase(), inserted);
         userByCode.set(inserted.employeeCode.toLowerCase(), inserted);

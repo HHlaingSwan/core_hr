@@ -1,11 +1,11 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, eq, or, sql } from "drizzle-orm";
 import { db } from "../../db/index";
 import { organizations } from "../../db/schema/organizations";
 import { users, departments, refreshTokens } from "../../db/schema/users";
-import { officeLocations } from "../../db/schema/attendance";
+import { officeLocations, shifts } from "../../db/schema/attendance";
 import { authenticate, authorize } from "../../middleware/auth";
 import { seedOrgDefaultRoles } from "../roles/roles.routes";
 
@@ -63,7 +63,35 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
       .groupBy(organizations.id)
       .orderBy(sql`${organizations.createdAt} desc`);
 
-    return reply.send({ organizations: orgs });
+    const adminUsers = await db
+      .select({
+        orgId: users.orgId,
+        name: users.name,
+        email: users.email,
+        isOrgAdmin: users.isOrgAdmin,
+      })
+      .from(users)
+      .where(or(eq(users.isOrgAdmin, true), eq(users.role, "admin")))
+      .orderBy(asc(users.createdAt));
+
+    const adminByOrg = new Map<string, { name: string; email: string }>();
+    for (const admin of adminUsers) {
+      if (!admin.orgId) continue;
+      if (!adminByOrg.has(admin.orgId) || admin.isOrgAdmin) {
+        adminByOrg.set(admin.orgId, { name: admin.name, email: admin.email });
+      }
+    }
+
+    const enrichedOrgs = orgs.map((org) => {
+      const admin = adminByOrg.get(org.id);
+      return {
+        ...org,
+        adminName: admin?.name ?? null,
+        adminEmail: admin?.email ?? null,
+      };
+    });
+
+    return reply.send({ organizations: enrichedOrgs });
   });
 
   // 3. Register / Create a New Organization (SuperAdmin Provisioning)
@@ -149,23 +177,7 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
         })
         .returning();
 
-      // 2. Create Default Departments
-      const [newExecDept] = await tx
-        .insert(departments)
-        .values({
-          orgId: newOrg.id,
-          name: "Executive Management",
-          code: "EXEC",
-        })
-        .returning();
-
-      await tx.insert(departments).values([
-        { orgId: newOrg.id, name: "Human Resources", code: "HR" },
-        { orgId: newOrg.id, name: "Finance & Payroll", code: "FIN" },
-        { orgId: newOrg.id, name: "Operations", code: "OPS" },
-      ]);
-
-      // 3. Create Head Office Location
+      // 2. Create Head Office Location
       const [newHqOffice] = await tx
         .insert(officeLocations)
         .values({
@@ -179,6 +191,36 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
           isActive: true,
         })
         .returning();
+
+      // 3. Create Default Departments linked to Head Office
+      const [newExecDept] = await tx
+        .insert(departments)
+        .values({
+          orgId: newOrg.id,
+          branchId: newHqOffice.id,
+          name: "Executive Management",
+          code: "EXEC",
+        })
+        .returning();
+
+      await tx.insert(departments).values([
+        { orgId: newOrg.id, branchId: newHqOffice.id, name: "Human Resources", code: "HR" },
+        { orgId: newOrg.id, branchId: newHqOffice.id, name: "Finance & Payroll", code: "FIN" },
+        { orgId: newOrg.id, branchId: newHqOffice.id, name: "Operations", code: "OPS" },
+      ]);
+
+      // 3a. Create Default Standard Office Shift
+      await tx.insert(shifts).values({
+        orgId: newOrg.id,
+        name: "Standard Office Shift",
+        startTime: "09:00:00",
+        endTime: "17:00:00",
+        gracePeriodMinutes: 15,
+        halfDayThresholdMinutes: 120,
+        workingDays: ["mon", "tue", "wed", "thu", "fri"],
+        isDefault: true,
+        breakMinutes: 60,
+      });
 
       // 3b. Seed the 8 standard system roles for this new tenant
       const orgRolesMap = await seedOrgDefaultRoles(newOrg.id, tx);
