@@ -62,7 +62,7 @@ describe('Authentication & Security Integration Tests', () => {
     adminRefreshToken = body.refreshToken;
   });
 
-  it('Step 4: POST /api/auth/login as Employee from Web is intercepted with 403', async () => {
+  it('Step 4: POST /api/auth/login allows Employee web self-service', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/auth/login',
@@ -76,9 +76,20 @@ describe('Authentication & Security Integration Tests', () => {
       },
     });
 
-    expect(res.statusCode).toBe(403);
+    expect(res.statusCode).toBe(200);
     const body = res.json();
-    expect(body.message).toContain('Web dashboard access is restricted');
+    expect(body.accessToken).toBeDefined();
+    expect(body.user.role).toBe('Employee');
+  });
+
+  it('rejects unknown client platform labels', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { email: 'employee@omnihr.com', password: 'password123', client: 'tablet' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().message).toBe('Invalid client platform');
   });
 
   it('Step 5: POST /api/auth/refresh rotates tokens with SHA-256 verification', async () => {

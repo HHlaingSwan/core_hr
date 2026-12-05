@@ -1,0 +1,1 @@
+ALTER TABLE "departments" ADD COLUMN "branch_id" uuid;

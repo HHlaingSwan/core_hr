@@ -54,7 +54,7 @@ export const payrollRoutes: FastifyPluginAsync = async (app: FastifyInstance) =>
 
     const conditions = [eq(payslips.id, id)];
     // Enforce ownership: Non-admins can strictly only fetch their own payslips
-    if (!isStaffOrAdmin) {
+    if (!isStaffOrAdmin || (request.user.role === "employee" && !request.user.isOrgAdmin)) {
       conditions.push(eq(payslips.userId, userId));
     }
 

@@ -30,7 +30,7 @@ export const claimsRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
       ["claims:approve"],
       { isJwtOrgAdmin: Boolean(request.user.isOrgAdmin) }
     );
-    if (!isApprover) {
+    if (!isApprover || (request.user.role === "employee" && !request.user.isOrgAdmin)) {
       conditions.push(eq(expenseClaims.userId, userId));
     }
 

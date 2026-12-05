@@ -8,6 +8,13 @@
       "when": 1796207411178,
       "tag": "0000_workhub_baseline",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796476451528,
+      "tag": "0001_departments_branch_id",
+      "breakpoints": true
     }
   ]
 }

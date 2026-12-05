@@ -10,7 +10,6 @@ import { validateAvatarUrl } from "../../utils/avatar.js";
 import {
   authenticate,
   getUserEffectivePermissions,
-  hasWebDashboardPermissions,
 } from "../../middleware/auth.js";
 
 // SHA-256 token hashing helper to protect refresh tokens at rest
@@ -231,6 +230,9 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
     if (!email) {
       return reply.status(400).send({ message: "Email is required" });
     }
+    if (client && client !== "web" && client !== "mobile") {
+      return reply.status(400).send({ message: "Invalid client platform" });
+    }
 
     const [user] = await db
       .select()
@@ -262,22 +264,8 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
     // Resolve merged permissions from direct users.permissions and assigned roleId
     const effective = await getUserEffectivePermissions(user.id);
 
-    // Role & permission-based platform check: pure ESS employees without web role/permissions stay on Mobile ESS
-    const clientHeader = request.headers["x-client-platform"];
-    const isWebClient = client === "web" || clientHeader === "web";
-    const canAccessWeb =
-      effective.isOrgAdmin ||
-      hasWebDashboardPermissions(effective.permissions) ||
-      (!effective.hasExplicitPolicy && user.role !== "employee");
-
-    if (isWebClient && !canAccessWeb) {
-      return reply.status(403).send({
-        statusCode: 403,
-        error: "Forbidden",
-        message:
-          "Web dashboard access is restricted to Managers, HR Specialists, and Administrators. Standard staff must use the Work Hub Mobile App.",
-      });
-    }
+    // Web and mobile share authentication. Route/data permissions determine
+    // whether a user sees staff self-service or management capabilities.
 
     const roleCapitalized = formatUserRole(user.role, effective.isOrgAdmin);
 

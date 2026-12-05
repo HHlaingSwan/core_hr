@@ -125,7 +125,7 @@ Registers a new enterprise tenant organization and provisions its primary execut
 ---
 
 ### 2. User Login
-Authenticates users for both Web Dashboard and Mobile ESS. Enforces role-based platform segregation.
+Authenticates users for both the web app and mobile app. Web navigation and API permissions control self-service versus management access.
 
 - **Route**: `POST /api/auth/login`
 - **Auth**: Public
@@ -161,14 +161,7 @@ Authenticates users for both Web Dashboard and Mobile ESS. Enforces role-based p
     }
   }
   ```
-- **Platform Restriction Error `403 Forbidden`**:
-  ```json
-  {
-    "statusCode": 403,
-    "error": "Forbidden",
-    "message": "Web dashboard access is restricted to Managers, HR Specialists, and Administrators. Standard staff must use the Omni HR Mobile App."
-  }
-  ```
+- **Client values**: `web` and `mobile` only. Staff can sign in from either app; web staff see only their permission-gated personal pages. Invalid client values receive `400 Bad Request`.
 
 ---
 

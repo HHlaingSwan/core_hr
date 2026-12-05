@@ -235,8 +235,7 @@ sequenceDiagram
    - Server checks:
      - User existence and `bcrypt` password hash match.
      - `user.active === true` (suspended or terminated employees are immediately blocked with HTTP 403).
-   - **Platform Guard**: If the login request comes from a Web browser (`x-client-platform: web` or body `client: "web"`) and the user has `role: "employee"`, the server rejects with **HTTP 403 Forbidden**:
-     > *"Web dashboard access is restricted to Managers, HR Specialists, and Administrators. Standard staff must use the Omni HR Mobile App."*
+   - Login accepts `client: "web"` or `client: "mobile"`; staff can use either app. The web app limits employee navigation to personal self-service pages, while API permissions enforce data access.
    - Server issues JWT Access Token (1h) and Refresh Token (7d).
    - Stores the SHA-256 hash of the refresh token in `refresh_tokens`.
    - Mobile client saves tokens into `expo-secure-store` and opens the Daily Command Center.
