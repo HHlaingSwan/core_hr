@@ -479,7 +479,7 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
   });
 
   // 7. Get Platform Audit Logs (Cross-Tenant Security & Governance)
-  app.get("/audit-logs", async (_request, reply) => {
+  app.get("/audit-logs", async (request, reply) => {
     // Generate synthesized platform audit trail from recent organization events
     const recentOrgs = await db
       .select({
@@ -502,7 +502,7 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
       eventType: "tenant_registered",
       targetOrgName: org.name,
       targetOrgCode: org.code,
-      actorEmail: "superadmin@omnihr.com",
+      actorEmail: request.user.email,
       details: `Registered tenant with ${org.plan.toUpperCase()} tier (${org.maxEmployees} seats quota)`,
     }));
 

@@ -8,6 +8,7 @@ import {
   authenticate,
   authorizeRoleOrPermission,
   getUserEffectivePermissions,
+  hasAnyEffectivePermission,
 } from "../../middleware/auth";
 import { cacheService } from "../../services/cache.service";
 import { queueService } from "../../services/queue.service";
@@ -119,15 +120,10 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
 
   // 3. Get pending approvals (Waterfall: Line Manager views subordinates, HR/Admin views all for Option C override)
   app.get("/pending-approvals", async (request, reply) => {
-    const { userId, orgId, role } = request.user;
+    const { userId, orgId } = request.user;
 
     const effective = await getUserEffectivePermissions(userId);
-    const isHrOrAdmin =
-      effective.isOrgAdmin ||
-      effective.permissions.includes("*") ||
-      effective.permissions.includes("leaves:override") ||
-      (role === "hr" && effective.permissions.includes("leaves:approve")) ||
-      (!effective.hasExplicitPolicy && (role === "admin" || role === "hr"));
+    const isHrOrAdmin = hasAnyEffectivePermission(effective, ["leaves:override"]);
 
     // Waterfall filter:
     // 1. Never show own requests in pending approval queue (cannot self-approve)
@@ -417,12 +413,7 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
 
     const isDirectManager = req.approverId === userId;
     const effective = await getUserEffectivePermissions(userId);
-    const isHrOrAdmin =
-      effective.isOrgAdmin ||
-      effective.permissions.includes("*") ||
-      effective.permissions.includes("leaves:override") ||
-      (role === "hr" && effective.permissions.includes("leaves:approve")) ||
-      (!effective.hasExplicitPolicy && (role === "admin" || role === "hr"));
+    const isHrOrAdmin = hasAnyEffectivePermission(effective, ["leaves:override"]);
 
     // Permission Enforcement: Must be either direct line manager or HR Admin (Option C)
     if (!isDirectManager && !isHrOrAdmin) {

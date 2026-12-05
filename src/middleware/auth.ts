@@ -297,3 +297,14 @@ export function authorizeRoleOrPermission(roles: string[], permissions: string[]
     });
   };
 }
+
+
+export function hasAnyEffectivePermission(
+  effective: { isOrgAdmin: boolean; permissions: string[] },
+  codes: string[],
+): boolean {
+  if (effective.isOrgAdmin || effective.permissions.includes("*")) {
+    return true;
+  }
+  return codes.some((code) => effective.permissions.includes(code));
+}

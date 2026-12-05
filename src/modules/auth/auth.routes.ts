@@ -267,8 +267,8 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
     const isWebClient = client === "web" || clientHeader === "web";
     const canAccessWeb =
       effective.isOrgAdmin ||
-      user.role !== "employee" ||
-      hasWebDashboardPermissions(effective.permissions);
+      hasWebDashboardPermissions(effective.permissions) ||
+      (!effective.hasExplicitPolicy && user.role !== "employee");
 
     if (isWebClient && !canAccessWeb) {
       return reply.status(403).send({
@@ -326,7 +326,9 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         roleId: effective.roleId,
         roleIds: effective.roleIds,
         department: user.departmentName || "General",
-        designation: user.designation || "Staff",
+        designation:
+          user.designation ||
+          (roleCapitalized === "Employee" ? "Staff" : roleCapitalized),
         permissions: effective.permissions,
         mustChangePassword: user.mustChangePassword,
         tempPassword: user.tempPassword || undefined,
@@ -368,7 +370,9 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       roleId: effective.roleId,
       roleIds: effective.roleIds,
       department: user.departmentName || "General",
-      designation: user.designation || "Staff",
+      designation:
+        user.designation ||
+        (roleCapitalized === "Employee" ? "Staff" : roleCapitalized),
       permissions: effective.permissions,
       mustChangePassword: user.mustChangePassword,
       joinDate: user.startDate || new Date().toISOString().split("T")[0],

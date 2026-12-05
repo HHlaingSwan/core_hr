@@ -12,7 +12,12 @@ import {
 } from "../../db/schema/attendance";
 import { users } from "../../db/schema/users";
 import { leaveRequests } from "../../db/schema/leaves";
-import { authenticate, authorizeRoleOrPermission } from "../../middleware/auth";
+import {
+  authenticate,
+  authorizeRoleOrPermission,
+  getUserEffectivePermissions,
+  hasAnyEffectivePermission,
+} from "../../middleware/auth";
 import { queueService } from "../../services/queue.service";
 
 interface EffectiveShiftConfig {
@@ -783,7 +788,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       }
 
       const targetDate = request.query?.date || new Date().toISOString().split("T")[0];
-      const callerRole = (request.user.role || "").toLowerCase();
+      const hasOrgScope = hasAnyEffectivePermission(await getUserEffectivePermissions(request.user.userId), ["employees:view_all", "employees:manage", "attendance:manage"]);
 
       const conditions = [
         eq(attendanceRecords.orgId, orgId),
@@ -791,7 +796,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
         eq(users.isOrgAdmin, false),
       ];
 
-      if (callerRole === "manager" && !request.user.isOrgAdmin) {
+      if (!hasOrgScope) {
         conditions.push(eq(users.managerId, request.user.userId));
       }
 
@@ -1352,7 +1357,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     { preHandler: [authorizeRoleOrPermission(["admin", "hr", "manager", "c_level"], ["attendance:approve", "attendance:manage"])] },
     async (request, reply) => {
       const orgId = request.user.orgId;
-      const callerRole = request.user.role;
+      const hasOrgScope = hasAnyEffectivePermission(await getUserEffectivePermissions(request.user.userId), ["employees:view_all", "employees:manage", "attendance:manage"]);
       const callerId = request.user.userId;
 
       const query = db
@@ -1378,7 +1383,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
           and(
             orgId ? eq(attendanceRegularizations.orgId, orgId) : undefined,
             eq(attendanceRegularizations.status, "pending"),
-            callerRole === "manager"
+            !hasOrgScope
               ? eq(users.managerId, callerId)
               : undefined,
           ),
@@ -1401,7 +1406,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
         comment?: string;
       };
       const approverId = request.user.userId;
-      const approverRole = request.user.role;
+      const hasOrgScope = hasAnyEffectivePermission(await getUserEffectivePermissions(request.user.userId), ["employees:view_all", "employees:manage", "attendance:manage"]);
       const orgId = request.user.orgId;
 
       if (!status || !["approved", "rejected"].includes(status)) {
@@ -1446,7 +1451,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
 
         // Object-level authorization check: manager can only review their direct reports
         if (
-          approverRole === "manager" &&
+          !hasOrgScope &&
           reg.employeeManagerId !== approverId
         ) {
           throw {
@@ -1599,7 +1604,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       }
 
       // Manager authorization: If caller is manager, target user must report to them
-      if (caller.role === "manager" && targetUser.managerId !== caller.userId) {
+      const hasOrgScope = hasAnyEffectivePermission(await getUserEffectivePermissions(caller.userId), ["employees:view_all", "employees:manage", "attendance:manage"]);
+      if (!hasOrgScope && targetUser.managerId !== caller.userId) {
         return reply.status(403).send({
           statusCode: 403,
           message:
@@ -1802,7 +1808,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     { preHandler: [authorizeRoleOrPermission(["admin", "hr", "manager", "c_level"], ["attendance:approve"])] },
     async (request, reply) => {
       const callerId = request.user.userId;
-      const callerRole = request.user.role?.toLowerCase();
+      const hasOrgScope = hasAnyEffectivePermission(await getUserEffectivePermissions(callerId), ["employees:view_all", "employees:manage", "attendance:manage"]);
       const orgId = request.user.orgId;
 
       const rows = await db
@@ -1828,7 +1834,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
             orgId ? eq(attendanceRecords.orgId, orgId) : undefined,
             eq(attendanceRecords.status, "remote"),
             eq(attendanceRecords.approvalStatus, "pending"),
-            callerRole === "manager" ? eq(users.managerId, callerId) : undefined,
+            !hasOrgScope ? eq(users.managerId, callerId) : undefined,
           ),
         )
         .orderBy(desc(attendanceRecords.date));
@@ -1854,7 +1860,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       const { id } = request.params;
       const { status, comment } = request.body || {};
       const approverId = request.user.userId;
-      const approverRole = request.user.role?.toLowerCase();
+      
       const orgId = request.user.orgId;
 
       if (!status || !["approved", "rejected"].includes(status)) {
@@ -1881,7 +1887,13 @@ export const attendanceRoutes: FastifyPluginAsync = async (
         return reply.status(404).send({ message: "Outsite attendance record not found" });
       }
 
-      if (approverRole === "manager" && existing.managerId !== approverId) {
+      const effective = await getUserEffectivePermissions(approverId);
+      const hasOrgScope = hasAnyEffectivePermission(effective, [
+        "employees:view_all",
+        "employees:manage",
+        "attendance:manage",
+      ]);
+      if (!hasOrgScope && existing.managerId !== approverId) {
         return reply.status(403).send({
           message: "You can only review outsite requests for your direct team members.",
         });
@@ -2148,7 +2160,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     async (request, reply) => {
       const { userId } = request.params;
       const callerId = request.user.userId;
-      const callerRole = request.user.role?.toLowerCase();
+      const hasOrgScope = hasAnyEffectivePermission(await getUserEffectivePermissions(callerId), ["employees:view_all", "employees:manage", "attendance:manage"]);
       const orgId = request.user.orgId;
 
       const [targetUser] = await db
@@ -2162,8 +2174,9 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       }
 
       const isSelf = callerId === userId;
-      const isPrivileged = ["admin", "hr", "finance", "payroll", "c_level", "director"].includes(callerRole || "");
-      const isDirectManager = callerRole === "manager" && targetUser.managerId === callerId;
+      const effective = await getUserEffectivePermissions(callerId);
+      const isPrivileged = hasAnyEffectivePermission(effective, ["employees:view_all", "employees:manage", "attendance:manage"]);
+      const isDirectManager = hasAnyEffectivePermission(effective, ["employees:view_team", "attendance:approve"]) && targetUser.managerId === callerId;
       if (!isSelf && !isPrivileged && !isDirectManager) {
         return reply.status(403).send({ message: "Access denied for this employee's attendance" });
       }

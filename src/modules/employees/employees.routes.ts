@@ -12,8 +12,33 @@ import {
   authenticate,
   authorizeRoleOrPermission,
   getUserEffectivePermissions,
+  hasAnyEffectivePermission,
   hasRoleOrPermission,
 } from "../../middleware/auth";
+
+function defaultDesignationForRole(role?: string): string {
+  switch ((role || "employee").toLowerCase()) {
+    case "superadmin":
+      return "Super Admin";
+    case "org_admin":
+    case "admin":
+      return "Admin";
+    case "hr":
+      return "HR";
+    case "manager":
+      return "Manager";
+    case "payroll":
+    case "finance":
+      return "Payroll";
+    case "director":
+      return "Director";
+    case "c_level":
+      return "Executive";
+    case "employee":
+    default:
+      return "Staff";
+  }
+}
 
 export interface AllowanceBreakdown {
   transport?: number;
@@ -125,14 +150,13 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     if (isDirectoryScope) {
       conditions.push(eq(users.active, true));
     } else {
-      // If caller is a manager without org-wide employee management permissions, scope to direct reports
-      const callerRole = request.user.role?.toLowerCase();
+      // If caller lacks org-wide employee permissions, scope to direct reports
       const callerEffective = await getUserEffectivePermissions(request.user.userId);
-      if (
-        callerRole === "manager" &&
-        !callerEffective.isOrgAdmin &&
-        !callerEffective.permissions.includes("employees:manage")
-      ) {
+      const hasOrgScope = hasAnyEffectivePermission(callerEffective, [
+        "employees:view_all",
+        "employees:manage",
+      ]);
+      if (!hasOrgScope) {
         conditions.push(eq(users.managerId, request.user.userId));
       }
     }
@@ -650,7 +674,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           permissions: null,
           departmentId: departmentId || null,
           departmentName: resolvedDepartmentName,
-          designation: designation || "Staff",
+          designation: designation || defaultDesignationForRole(role),
           managerId: managerId || null,
           managerName: resolvedManagerName,
           employmentType: employmentType || "Full-time",
@@ -1134,7 +1158,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
             role: (row.role || "employee").toLowerCase(),
             departmentId: dept?.id || null,
             departmentName: dept?.name || row.departmentName?.trim() || null,
-            designation: row.designation?.trim() || "Staff",
+            designation: row.designation?.trim() || defaultDesignationForRole(row.role),
             managerId: mgr?.id || null,
             managerName: mgr?.name || null,
             employmentType: row.employmentType?.trim() || "Full-time",
