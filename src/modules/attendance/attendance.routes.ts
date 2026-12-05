@@ -19,6 +19,7 @@ import {
   hasAnyEffectivePermission,
 } from "../../middleware/auth.js";
 import { queueService } from "../../services/queue.service.js";
+import { config } from "../../config/index.js";
 
 interface EffectiveShiftConfig {
   startTime: string;
@@ -840,8 +841,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (
   // 4. Precision Check-In (Multi-Office Haversine Evaluation & Remote Prompt)
   app.post<{
     Body: {
-      latitude: number;
-      longitude: number;
+      latitude?: number;
+      longitude?: number;
       accuracy?: number;
       deviceId?: string;
       isMockLocation?: boolean;
@@ -859,86 +860,85 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       now.getMinutes(),
     ).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
 
-    if (body.isMockLocation) {
-      await db.insert(attendanceAuditLogs).values({
-        orgId: orgId || null,
-        actorId: userId,
-        targetUserId: userId,
-        action: "MOCK_GPS_BLOCKED",
-        severity: "critical",
-        comment: `Fake GPS / Mock Location blocked on check-in (${body.latitude ?? "?"}, ${body.longitude ?? "?"})`,
-        metadata: JSON.stringify({
-          punchType: "check_in",
-          latitude: body.latitude,
-          longitude: body.longitude,
-          deviceId: body.deviceId || null,
-        }),
-      });
-      return reply.status(403).send({
-        statusCode: 403,
-        error: "Forbidden",
-        message: "Mock Location / Fake GPS detected. Check-in is blocked and this incident has been logged.",
-      });
-    }
-
-    console.log("[body]", body);
-
-    // Load all active branches for this organization
-    const branches = orgId
-      ? await db
-          .select()
-          .from(officeLocations)
-          .where(
-            and(
-              eq(officeLocations.orgId, orgId),
-              eq(officeLocations.isActive, true),
-            ),
-          )
-      : [];
-
-    let matchedBranch = null;
-    let nearestBranch = null;
+    let matchedBranch: typeof officeLocations.$inferSelect | null = null;
+    let nearestBranch: typeof officeLocations.$inferSelect | null = null;
     let nearestDistance = Infinity;
+    let isInGeofence = true;
 
-    if (branches.length > 0 && body.latitude && body.longitude) {
-      for (const branch of branches) {
-        const dist = getDistanceInMeters(
-          body.latitude,
-          body.longitude,
-          parseFloat(branch.latitude),
-          parseFloat(branch.longitude),
-        );
+    if (config.gpsCheck) {
+      if (body.isMockLocation) {
+        await db.insert(attendanceAuditLogs).values({
+          orgId: orgId || null,
+          actorId: userId,
+          targetUserId: userId,
+          action: "MOCK_GPS_BLOCKED",
+          severity: "critical",
+          comment: `Fake GPS / Mock Location blocked on check-in (${body.latitude ?? "?"}, ${body.longitude ?? "?"})`,
+          metadata: JSON.stringify({
+            punchType: "check_in",
+            latitude: body.latitude,
+            longitude: body.longitude,
+            deviceId: body.deviceId || null,
+          }),
+        });
+        return reply.status(403).send({
+          statusCode: 403,
+          error: "Forbidden",
+          message: "Mock Location / Fake GPS detected. Check-in is blocked and this incident has been logged.",
+        });
+      }
 
-        if (dist < nearestDistance) {
-          nearestDistance = dist;
-          nearestBranch = branch;
-        }
+      const branches = orgId
+        ? await db
+            .select()
+            .from(officeLocations)
+            .where(
+              and(
+                eq(officeLocations.orgId, orgId),
+                eq(officeLocations.isActive, true),
+              ),
+            )
+        : [];
 
-        if (dist <= branch.radiusMeters) {
-          matchedBranch = branch;
-          nearestDistance = dist;
-          break;
+      if (branches.length > 0 && body.latitude && body.longitude) {
+        for (const branch of branches) {
+          const dist = getDistanceInMeters(
+            body.latitude,
+            body.longitude,
+            parseFloat(branch.latitude),
+            parseFloat(branch.longitude),
+          );
+
+          if (dist < nearestDistance) {
+            nearestDistance = dist;
+            nearestBranch = branch;
+          }
+
+          if (dist <= branch.radiusMeters) {
+            matchedBranch = branch;
+            nearestDistance = dist;
+            break;
+          }
         }
       }
-    }
 
-    const isInGeofence = matchedBranch !== null;
+      isInGeofence = matchedBranch !== null;
 
-    // Out-of-Range Prompt Flow
-    if (!isInGeofence && branches.length > 0 && !body.isRemoteConfirmed) {
-      const nearestName = nearestBranch?.name || "the office";
-      const distanceDisplay =
-        nearestDistance < 1000
-          ? `${nearestDistance}m`
-          : `${(nearestDistance / 1000).toFixed(1)}km`;
+      if (!isInGeofence && branches.length > 0 && !body.isRemoteConfirmed) {
+        const nearestName = nearestBranch?.name || "the office";
+        const distanceDisplay =
+          nearestDistance < 1000
+            ? `${nearestDistance}m`
+            : `${(nearestDistance / 1000).toFixed(1)}km`;
 
-      return reply.send({
-        requiresRemoteConfirmation: true,
-        nearestBranchName: nearestName,
-        nearestBranchId: nearestBranch?.id,
-        distanceMeters: nearestDistance,
-        message: `You are not within range of any office (Nearest: ${nearestName}, ${distanceDisplay} away). Do you want to submit a Remote Check-In?`,
-      });
+        return reply.send({
+          requiresRemoteConfirmation: true,
+          nearestBranchName: nearestName,
+          nearestBranchId: nearestBranch?.id,
+          distanceMeters: nearestDistance,
+          message: `You are not within range of any office (Nearest: ${nearestName}, ${distanceDisplay} away). Do you want to submit a Remote Check-In?`,
+        });
+      }
     }
 
     // Determine status & location using org/employee shift rules
@@ -946,7 +946,9 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     const { lateMinutes, isLate, isHalfDay } = evaluateCheckInTiming(now, effectiveShift);
 
     let punchStatus = "present";
-    let locationName = matchedBranch?.name || "Office Geofence Verified";
+    let locationName = !config.gpsCheck
+      ? (body.address?.trim() || "Direct Punch (GPS Disabled)")
+      : (matchedBranch?.name || "Office Geofence Verified");
     const isOutsideGeofence = !isInGeofence;
     const approvalStatus = isOutsideGeofence ? "pending" : "approved";
 
@@ -1053,7 +1055,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
           accuracy: body.accuracy?.toString(),
           deviceId: body.deviceId,
           locationName,
-          source: "mobile_geo",
+          source: config.gpsCheck ? "mobile_geo" : "manual",
           note,
         })
         .returning();
@@ -1084,8 +1086,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (
   // 5. Precision Check-Out
   app.post<{
     Body: {
-      latitude: number;
-      longitude: number;
+      latitude?: number;
+      longitude?: number;
       deviceId?: string;
       isMockLocation?: boolean;
       address?: string;
@@ -1102,84 +1104,85 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       now.getMinutes(),
     ).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
 
-    if (body.isMockLocation) {
-      await db.insert(attendanceAuditLogs).values({
-        orgId: orgId || null,
-        actorId: userId,
-        targetUserId: userId,
-        action: "MOCK_GPS_BLOCKED",
-        severity: "critical",
-        comment: `Fake GPS / Mock Location blocked on check-out (${body.latitude ?? "?"}, ${body.longitude ?? "?"})`,
-        metadata: JSON.stringify({
-          punchType: "check_out",
-          latitude: body.latitude,
-          longitude: body.longitude,
-          deviceId: body.deviceId || null,
-        }),
-      });
-      return reply.status(403).send({
-        statusCode: 403,
-        error: "Forbidden",
-        message: "Mock Location / Fake GPS detected. Check-out is blocked and this incident has been logged.",
-      });
-    }
-
-    // Load active branches
-    const branches = orgId
-      ? await db
-          .select()
-          .from(officeLocations)
-          .where(
-            and(
-              eq(officeLocations.orgId, orgId),
-              eq(officeLocations.isActive, true),
-            ),
-          )
-      : [];
-
-    let matchedBranch = null;
-    let nearestBranch = null;
+    let matchedBranch: typeof officeLocations.$inferSelect | null = null;
+    let nearestBranch: typeof officeLocations.$inferSelect | null = null;
     let nearestDistance = Infinity;
+    let isInGeofence = true;
 
-    if (branches.length > 0 && body.latitude && body.longitude) {
-      for (const branch of branches) {
-        const dist = getDistanceInMeters(
-          body.latitude,
-          body.longitude,
-          parseFloat(branch.latitude),
-          parseFloat(branch.longitude),
-        );
+    if (config.gpsCheck) {
+      if (body.isMockLocation) {
+        await db.insert(attendanceAuditLogs).values({
+          orgId: orgId || null,
+          actorId: userId,
+          targetUserId: userId,
+          action: "MOCK_GPS_BLOCKED",
+          severity: "critical",
+          comment: `Fake GPS / Mock Location blocked on check-out (${body.latitude ?? "?"}, ${body.longitude ?? "?"})`,
+          metadata: JSON.stringify({
+            punchType: "check_out",
+            latitude: body.latitude,
+            longitude: body.longitude,
+            deviceId: body.deviceId || null,
+          }),
+        });
+        return reply.status(403).send({
+          statusCode: 403,
+          error: "Forbidden",
+          message: "Mock Location / Fake GPS detected. Check-out is blocked and this incident has been logged.",
+        });
+      }
 
-        if (dist < nearestDistance) {
-          nearestDistance = dist;
-          nearestBranch = branch;
-        }
+      const branches = orgId
+        ? await db
+            .select()
+            .from(officeLocations)
+            .where(
+              and(
+                eq(officeLocations.orgId, orgId),
+                eq(officeLocations.isActive, true),
+              ),
+            )
+        : [];
 
-        if (dist <= branch.radiusMeters) {
-          matchedBranch = branch;
-          nearestDistance = dist;
-          break;
+      if (branches.length > 0 && body.latitude && body.longitude) {
+        for (const branch of branches) {
+          const dist = getDistanceInMeters(
+            body.latitude,
+            body.longitude,
+            parseFloat(branch.latitude),
+            parseFloat(branch.longitude),
+          );
+
+          if (dist < nearestDistance) {
+            nearestDistance = dist;
+            nearestBranch = branch;
+          }
+
+          if (dist <= branch.radiusMeters) {
+            matchedBranch = branch;
+            nearestDistance = dist;
+            break;
+          }
         }
       }
-    }
 
-    const isInGeofence = matchedBranch !== null;
+      isInGeofence = matchedBranch !== null;
 
-    // Out-of-Range Prompt Flow
-    if (!isInGeofence && branches.length > 0 && !body.isRemoteConfirmed) {
-      const nearestName = nearestBranch?.name || "the office";
-      const distanceDisplay =
-        nearestDistance < 1000
-          ? `${nearestDistance}m`
-          : `${(nearestDistance / 1000).toFixed(1)}km`;
+      if (!isInGeofence && branches.length > 0 && !body.isRemoteConfirmed) {
+        const nearestName = nearestBranch?.name || "the office";
+        const distanceDisplay =
+          nearestDistance < 1000
+            ? `${nearestDistance}m`
+            : `${(nearestDistance / 1000).toFixed(1)}km`;
 
-      return reply.send({
-        requiresRemoteConfirmation: true,
-        nearestBranchName: nearestName,
-        nearestBranchId: nearestBranch?.id,
-        distanceMeters: nearestDistance,
-        message: `You are not within range of any office (Nearest: ${nearestName}, ${distanceDisplay} away). Do you want to submit a Remote Check-Out?`,
-      });
+        return reply.send({
+          requiresRemoteConfirmation: true,
+          nearestBranchName: nearestName,
+          nearestBranchId: nearestBranch?.id,
+          distanceMeters: nearestDistance,
+          message: `You are not within range of any office (Nearest: ${nearestName}, ${distanceDisplay} away). Do you want to submit a Remote Check-Out?`,
+        });
+      }
     }
 
     const isOutsideGeofence = !isInGeofence;

@@ -17,4 +17,5 @@ export const config = {
   jwtRefreshSecret:
     process.env.JWT_REFRESH_SECRET ||
     "super_secret_refresh_key_omni_hr_development_2026_replace_in_prod",
+  gpsCheck: process.env.GPS_CHECK === "true",
 };
