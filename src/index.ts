@@ -1,6 +1,6 @@
-import { buildApp } from "./app";
-import { config } from "./config/index";
-import { queueService } from "./services/queue.service";
+import { buildApp } from "./app.js";
+import { config } from "./config/index.js";
+import { queueService } from "./services/queue.service.js";
 
 async function main() {
   const app = buildApp();

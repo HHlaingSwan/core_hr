@@ -11,9 +11,9 @@ import {
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
-import { users } from "./users";
-import { organizations } from "./organizations";
-import { officeLocations } from "./attendance";
+import { users } from "./users.js";
+import { organizations } from "./organizations.js";
+import { officeLocations } from "./attendance.js";
 
 export const publicHolidays = pgTable(
   "public_holidays",

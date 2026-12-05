@@ -2,12 +2,12 @@ import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { and, asc, eq, or, sql } from "drizzle-orm";
-import { db } from "../../db/index";
-import { organizations } from "../../db/schema/organizations";
-import { users, departments, refreshTokens } from "../../db/schema/users";
-import { officeLocations, shifts } from "../../db/schema/attendance";
-import { authenticate, authorize } from "../../middleware/auth";
-import { seedOrgDefaultRoles } from "../roles/roles.routes";
+import { db } from "../../db/index.js";
+import { organizations } from "../../db/schema/organizations.js";
+import { users, departments, refreshTokens } from "../../db/schema/users.js";
+import { officeLocations, shifts } from "../../db/schema/attendance.js";
+import { authenticate, authorize } from "../../middleware/auth.js";
+import { seedOrgDefaultRoles } from "../roles/roles.routes.js";
 
 export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   // All platform routes require authentication and 'superadmin' role

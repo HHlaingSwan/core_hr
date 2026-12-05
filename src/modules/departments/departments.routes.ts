@@ -1,9 +1,9 @@
 import { FastifyInstance } from "fastify";
 import { and, asc, eq, ilike, ne } from "drizzle-orm";
-import { db } from "../../db";
-import { departments, users } from "../../db/schema/users";
-import { officeLocations } from "../../db/schema/attendance";
-import { authenticate, authorizeRoleOrPermission } from "../../middleware/auth";
+import { db } from "../../db/index.js";
+import { departments, users } from "../../db/schema/users.js";
+import { officeLocations } from "../../db/schema/attendance.js";
+import { authenticate, authorizeRoleOrPermission } from "../../middleware/auth.js";
 
 export async function departmentsRoutes(app: FastifyInstance) {
   app.addHook("preHandler", authenticate);

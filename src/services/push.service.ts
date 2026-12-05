@@ -1,6 +1,6 @@
 import { Expo, ExpoPushMessage, ExpoPushTicket } from "expo-server-sdk";
-import { db } from "../db/index";
-import { userDevices, notifications } from "../db/schema/notifications";
+import { db } from "../db/index.js";
+import { userDevices, notifications } from "../db/schema/notifications.js";
 import { eq, inArray, and } from "drizzle-orm";
 
 const expo = new Expo();

@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
-import { db, client } from "./index";
-import { redis } from "./redis";
+import { db, client } from "./index.js";
+import { redis } from "./redis.js";
 
 /**
  * Truncates all application tables in the public schema (preserving Drizzle

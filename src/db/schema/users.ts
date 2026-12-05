@@ -11,8 +11,8 @@ import {
   index,
 } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
-import { organizations } from "./organizations";
-import { roles, userRoles } from "./permissions";
+import { organizations } from "./organizations.js";
+import { roles, userRoles } from "./permissions.js";
 
 
 export const departments = pgTable(

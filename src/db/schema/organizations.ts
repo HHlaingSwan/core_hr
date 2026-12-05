@@ -6,10 +6,10 @@ import {
   timestamp,
 } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
-import { users, departments } from "./users";
-import { officeLocations, attendanceRecords, attendancePunches } from "./attendance";
-import { leaveRequests, publicHolidays } from "./leaves";
-import { payRuns, payslips } from "./payroll";
+import { users, departments } from "./users.js";
+import { officeLocations, attendanceRecords, attendancePunches } from "./attendance.js";
+import { leaveRequests, publicHolidays } from "./leaves.js";
+import { payRuns, payslips } from "./payroll.js";
 
 export const organizations = pgTable("organizations", {
   id: uuid("id").defaultRandom().primaryKey(),

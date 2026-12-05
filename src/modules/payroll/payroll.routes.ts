@@ -1,8 +1,8 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { eq, and, desc } from "drizzle-orm";
-import { db } from "../../db/index";
-import { payslips, payslipItems } from "../../db/schema/payroll";
-import { authenticate, hasRoleOrPermission } from "../../middleware/auth";
+import { db } from "../../db/index.js";
+import { payslips, payslipItems } from "../../db/schema/payroll.js";
+import { authenticate, hasRoleOrPermission } from "../../middleware/auth.js";
 
 export const payrollRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   app.addHook("preHandler", authenticate);

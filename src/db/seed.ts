@@ -2,8 +2,8 @@ import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import bcrypt from "bcryptjs";
 import { and, eq, isNull } from "drizzle-orm";
-import { config } from "../config/index";
-import * as schema from "./schema/index";
+import { config } from "../config/index.js";
+import * as schema from "./schema/index.js";
 
 /**
  * Dedicated, standalone CLI provisioning script for Platform SuperAdmin.

@@ -1,11 +1,11 @@
 import { FastifyPluginAsync } from "fastify";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
-import { db } from "../../db/index";
-import { attendanceRecords } from "../../db/schema/attendance";
-import { leaveRequests } from "../../db/schema/leaves";
-import { roles } from "../../db/schema/permissions";
-import { users } from "../../db/schema/users";
-import { authenticate, getUserEffectivePermissions } from "../../middleware/auth";
+import { db } from "../../db/index.js";
+import { attendanceRecords } from "../../db/schema/attendance.js";
+import { leaveRequests } from "../../db/schema/leaves.js";
+import { roles } from "../../db/schema/permissions.js";
+import { users } from "../../db/schema/users.js";
+import { authenticate, getUserEffectivePermissions } from "../../middleware/auth.js";
 
 export const homeRoutes: FastifyPluginAsync = async (app) => {
   app.get("/overview", { preHandler: [authenticate] }, async (request, reply) => {

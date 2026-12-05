@@ -8,17 +8,17 @@ import {
   sql,
   asc,
 } from "drizzle-orm";
-import { db } from "../../db/index";
+import { db } from "../../db/index.js";
 import {
   roles,
   rolePermissions,
   permissions,
   moduleAccessRules,
   userRoles,
-} from "../../db/schema/permissions";
-import { users } from "../../db/schema/users";
-import { authenticate, authorizeRoleOrPermission } from "../../middleware/auth";
-import { cacheService } from "../../services/cache.service";
+} from "../../db/schema/permissions.js";
+import { users } from "../../db/schema/users.js";
+import { authenticate, authorizeRoleOrPermission } from "../../middleware/auth.js";
+import { cacheService } from "../../services/cache.service.js";
 
 export const DEFAULT_PERMISSIONS = [
   // Employees module

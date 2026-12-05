@@ -1,7 +1,7 @@
 import { Queue, Worker, Job } from "bullmq";
-import { config } from "../config/index";
-import { isRedisAvailable } from "../db/redis";
-import { pushService, SendNotificationOptions } from "./push.service";
+import { config } from "../config/index.js";
+import { isRedisAvailable } from "../db/redis.js";
+import { pushService, SendNotificationOptions } from "./push.service.js";
 
 const QUEUE_NAME = "omni_hr_notifications";
 

@@ -1,9 +1,9 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { eq, and, desc } from "drizzle-orm";
-import { db } from "../../db/index";
-import { expenseClaims } from "../../db/schema/claims";
-import { users } from "../../db/schema/users";
-import { authenticate, authorizeRoleOrPermission, hasRoleOrPermission } from "../../middleware/auth";
+import { db } from "../../db/index.js";
+import { expenseClaims } from "../../db/schema/claims.js";
+import { users } from "../../db/schema/users.js";
+import { authenticate, authorizeRoleOrPermission, hasRoleOrPermission } from "../../middleware/auth.js";
 
 export const claimsRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   app.addHook("preHandler", authenticate);

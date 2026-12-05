@@ -1,8 +1,8 @@
 import { FastifyRequest, FastifyReply } from "fastify";
 import { eq, inArray } from "drizzle-orm";
-import { db } from "../db/index";
-import { users } from "../db/schema/users";
-import { roles as rolesTable, rolePermissions, userRoles } from "../db/schema/permissions";
+import { db } from "../db/index.js";
+import { users } from "../db/schema/users.js";
+import { roles as rolesTable, rolePermissions, userRoles } from "../db/schema/permissions.js";
 
 export interface JwtPayload {
   userId: string;

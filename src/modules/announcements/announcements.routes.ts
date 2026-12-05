@@ -1,11 +1,11 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { eq, and, desc, sql } from "drizzle-orm";
-import { db } from "../../db/index";
-import { announcements, announcementReads } from "../../db/schema/announcements";
-import { users } from "../../db/schema/users";
-import { authenticate, authorizeRoleOrPermission } from "../../middleware/auth";
-import { cacheService } from "../../services/cache.service";
-import { queueService } from "../../services/queue.service";
+import { db } from "../../db/index.js";
+import { announcements, announcementReads } from "../../db/schema/announcements.js";
+import { users } from "../../db/schema/users.js";
+import { authenticate, authorizeRoleOrPermission } from "../../middleware/auth.js";
+import { cacheService } from "../../services/cache.service.js";
+import { queueService } from "../../services/queue.service.js";
 
 export const announcementsRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   // Public or Authenticated (Scoped by orgId if available, with single-pass leftJoin for read status)

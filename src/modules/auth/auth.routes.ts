@@ -2,16 +2,16 @@ import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { eq } from "drizzle-orm";
-import { db } from "../../db/index";
-import { users, refreshTokens, departments } from "../../db/schema/users";
-import { organizations } from "../../db/schema/organizations";
-import { officeLocations } from "../../db/schema/attendance";
-import { validateAvatarUrl } from "../../utils/avatar";
+import { db } from "../../db/index.js";
+import { users, refreshTokens, departments } from "../../db/schema/users.js";
+import { organizations } from "../../db/schema/organizations.js";
+import { officeLocations } from "../../db/schema/attendance.js";
+import { validateAvatarUrl } from "../../utils/avatar.js";
 import {
   authenticate,
   getUserEffectivePermissions,
   hasWebDashboardPermissions,
-} from "../../middleware/auth";
+} from "../../middleware/auth.js";
 
 // SHA-256 token hashing helper to protect refresh tokens at rest
 function hashToken(token: string): string {

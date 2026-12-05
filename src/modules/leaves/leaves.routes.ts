@@ -1,17 +1,17 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { eq, and, desc, ne, sql, or, isNull, inArray } from "drizzle-orm";
-import { db } from "../../db/index";
-import { leaveBalances, leaveRequests, leaveAuditLogs, publicHolidays, leavePolicies } from "../../db/schema/leaves";
-import { attendanceAuditLogs, officeLocations } from "../../db/schema/attendance";
-import { users } from "../../db/schema/users";
+import { db } from "../../db/index.js";
+import { leaveBalances, leaveRequests, leaveAuditLogs, publicHolidays, leavePolicies } from "../../db/schema/leaves.js";
+import { attendanceAuditLogs, officeLocations } from "../../db/schema/attendance.js";
+import { users } from "../../db/schema/users.js";
 import {
   authenticate,
   authorizeRoleOrPermission,
   getUserEffectivePermissions,
   hasAnyEffectivePermission,
-} from "../../middleware/auth";
-import { cacheService } from "../../services/cache.service";
-import { queueService } from "../../services/queue.service";
+} from "../../middleware/auth.js";
+import { cacheService } from "../../services/cache.service.js";
+import { queueService } from "../../services/queue.service.js";
 
 // Exclude Saturdays, Sundays, and Myanmar Gazette Public Holidays from leave deduction
 function calculateWorkingDays(

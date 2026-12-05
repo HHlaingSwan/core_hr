@@ -1,7 +1,7 @@
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { config } from "../config/index";
-import * as schema from "./schema/index";
+import { config } from "../config/index.js";
+import * as schema from "./schema/index.js";
 import { Logger } from "drizzle-orm";
 
 export const SLOW_QUERY_THRESHOLD_MS = 100;

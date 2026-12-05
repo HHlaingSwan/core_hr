@@ -1,7 +1,7 @@
 import { FastifyRequest, FastifyReply } from "fastify";
 import { eq, and } from "drizzle-orm";
-import { db } from "../db/index";
-import { idempotencyRecords } from "../db/schema/idempotency";
+import { db } from "../db/index.js";
+import { idempotencyRecords } from "../db/schema/idempotency.js";
 
 /**
  * Enterprise Idempotency Middleware

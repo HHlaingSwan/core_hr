@@ -2,21 +2,21 @@ import Fastify from "fastify";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import jwt from "@fastify/jwt";
-import { config } from "./config/index";
+import { config } from "./config/index.js";
 
-import { authRoutes } from "./modules/auth/auth.routes";
-import { employeesRoutes } from "./modules/employees/employees.routes";
-import { attendanceRoutes } from "./modules/attendance/attendance.routes";
-import { leavesRoutes } from "./modules/leaves/leaves.routes";
-import { payrollRoutes } from "./modules/payroll/payroll.routes";
-import { announcementsRoutes } from "./modules/announcements/announcements.routes";
-import { platformRoutes } from "./modules/platform/platform.routes";
-import { claimsRoutes } from "./modules/claims/claims.routes";
-import { rolesRoutes } from "./modules/roles/roles.routes";
-import { notificationsRoutes } from "./modules/notifications/notifications.routes";
-import { departmentsRoutes } from "./modules/departments/departments.routes";
-import { homeRoutes } from "./modules/home/home.routes";
-import { idempotencyPreHandler, saveIdempotencyRecord } from "./middleware/idempotency";
+import { authRoutes } from "./modules/auth/auth.routes.js";
+import { employeesRoutes } from "./modules/employees/employees.routes.js";
+import { attendanceRoutes } from "./modules/attendance/attendance.routes.js";
+import { leavesRoutes } from "./modules/leaves/leaves.routes.js";
+import { payrollRoutes } from "./modules/payroll/payroll.routes.js";
+import { announcementsRoutes } from "./modules/announcements/announcements.routes.js";
+import { platformRoutes } from "./modules/platform/platform.routes.js";
+import { claimsRoutes } from "./modules/claims/claims.routes.js";
+import { rolesRoutes } from "./modules/roles/roles.routes.js";
+import { notificationsRoutes } from "./modules/notifications/notifications.routes.js";
+import { departmentsRoutes } from "./modules/departments/departments.routes.js";
+import { homeRoutes } from "./modules/home/home.routes.js";
+import { idempotencyPreHandler, saveIdempotencyRecord } from "./middleware/idempotency.js";
 
 
 export function buildApp() {

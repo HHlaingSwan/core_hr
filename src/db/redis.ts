@@ -1,5 +1,5 @@
-import Redis, { RedisOptions } from "ioredis";
-import { config } from "../config/index";
+import { Redis, type RedisOptions } from "ioredis";
+import { config } from "../config/index.js";
 
 let isConnected = false;
 

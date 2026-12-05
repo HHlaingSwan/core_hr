@@ -1,10 +1,10 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { eq, and, desc, sql } from "drizzle-orm";
-import { db } from "../../db/index";
-import { notifications, userDevices } from "../../db/schema/notifications";
-import { users } from "../../db/schema/users";
-import { authenticate, authorizePermission } from "../../middleware/auth";
-import { queueService } from "../../services/queue.service";
+import { db } from "../../db/index.js";
+import { notifications, userDevices } from "../../db/schema/notifications.js";
+import { users } from "../../db/schema/users.js";
+import { authenticate, authorizePermission } from "../../middleware/auth.js";
+import { queueService } from "../../services/queue.service.js";
 
 export const notificationsRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   app.addHook("preHandler", authenticate);

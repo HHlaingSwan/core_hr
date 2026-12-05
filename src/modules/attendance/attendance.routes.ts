@@ -1,6 +1,6 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { eq, and, asc, desc, gte, lte, inArray, sql } from "drizzle-orm";
-import { db } from "../../db/index";
+import { db } from "../../db/index.js";
 import {
   attendanceRecords,
   attendancePunches,
@@ -9,16 +9,16 @@ import {
   shifts,
   shiftAssignments,
   attendanceAuditLogs,
-} from "../../db/schema/attendance";
-import { users } from "../../db/schema/users";
-import { leaveRequests } from "../../db/schema/leaves";
+} from "../../db/schema/attendance.js";
+import { users } from "../../db/schema/users.js";
+import { leaveRequests } from "../../db/schema/leaves.js";
 import {
   authenticate,
   authorizeRoleOrPermission,
   getUserEffectivePermissions,
   hasAnyEffectivePermission,
-} from "../../middleware/auth";
-import { queueService } from "../../services/queue.service";
+} from "../../middleware/auth.js";
+import { queueService } from "../../services/queue.service.js";
 
 interface EffectiveShiftConfig {
   startTime: string;

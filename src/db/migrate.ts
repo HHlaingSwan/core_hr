@@ -1,7 +1,7 @@
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
-import { config } from "../config/index";
+import { config } from "../config/index.js";
 
 async function runMigration() {
   const migrationClient = postgres(config.databaseUrl, {

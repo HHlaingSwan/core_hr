@@ -8,8 +8,8 @@ import {
   index,
 } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
-import { users } from "./users";
-import { organizations } from "./organizations";
+import { users } from "./users.js";
+import { organizations } from "./organizations.js";
 
 export const overtimeRecords = pgTable(
   "overtime_records",

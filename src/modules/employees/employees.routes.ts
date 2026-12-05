@@ -2,19 +2,19 @@ import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { eq, and, ilike, or, sql, inArray, lte, gte } from "drizzle-orm";
-import { db } from "../../db/index";
-import { users, departments, refreshTokens } from "../../db/schema/users";
-import { roles, rolePermissions, userRoles } from "../../db/schema/permissions";
-import { officeLocations, shifts, shiftAssignments, attendanceRecords } from "../../db/schema/attendance";
-import { leaveBalances, leavePolicies, leaveRequests } from "../../db/schema/leaves";
-import { validateAvatarUrl } from "../../utils/avatar";
+import { db } from "../../db/index.js";
+import { users, departments, refreshTokens } from "../../db/schema/users.js";
+import { roles, rolePermissions, userRoles } from "../../db/schema/permissions.js";
+import { officeLocations, shifts, shiftAssignments, attendanceRecords } from "../../db/schema/attendance.js";
+import { leaveBalances, leavePolicies, leaveRequests } from "../../db/schema/leaves.js";
+import { validateAvatarUrl } from "../../utils/avatar.js";
 import {
   authenticate,
   authorizeRoleOrPermission,
   getUserEffectivePermissions,
   hasAnyEffectivePermission,
   hasRoleOrPermission,
-} from "../../middleware/auth";
+} from "../../middleware/auth.js";
 
 function defaultDesignationForRole(role?: string): string {
   switch ((role || "employee").toLowerCase()) {

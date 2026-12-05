@@ -1,6 +1,6 @@
-import { db, client } from "./index";
-import * as schema from "./schema/index";
-import { fetchMyanmarGazetteHolidays } from "../modules/leaves/holidaySync.service";
+import { db, client } from "./index.js";
+import * as schema from "./schema/index.js";
+import { fetchMyanmarGazetteHolidays } from "../modules/leaves/holidaySync.service.js";
 import { eq, and } from "drizzle-orm";
 
 async function syncHolidays() {
