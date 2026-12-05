@@ -37,7 +37,7 @@ RUN npm ci --omit=dev && npm cache clean --force
 # Copy compiled files from builder
 COPY --from=builder /app/dist ./dist
 
-# Copy database schema & migration files (needed if running db scripts in container)
+# Copy database schema & migration files (needed for Drizzle migrator at startup)
 COPY src/db/ ./src/db/
 COPY drizzle.config.ts tsconfig.json ./
 
@@ -46,4 +46,4 @@ USER node
 
 EXPOSE 5050
 
-CMD ["node", "dist/index.js"]
+CMD ["sh", "-c", "node dist/db/migrate.js && ([ -z \"$SUPERADMIN_EMAIL\" ] || [ -z \"$SUPERADMIN_PASSWORD\" ] || node dist/db/seed.js) && node dist/index.js"]

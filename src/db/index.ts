@@ -1,7 +1,8 @@
-import { drizzle } from "drizzle-orm/postgres-js";
+﻿import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { config } from "../config/index.js";
 import * as schema from "./schema/index.js";
+import { getPostgresSslOption } from "./pg-options.js";
 import { Logger } from "drizzle-orm";
 
 export const SLOW_QUERY_THRESHOLD_MS = 100;
@@ -45,11 +46,12 @@ export async function trackQueryTime<T>(label: string, queryFn: () => Promise<T>
   }
 }
 
-// Local Docker PostgreSQL connection pool
+// PostgreSQL connection pool
 const client = postgres(config.databaseUrl, {
   max: 10,
   idle_timeout: 20,
   connect_timeout: 15,
+  ssl: getPostgresSslOption(config.databaseUrl),
 });
 
 export const db = drizzle(client, {

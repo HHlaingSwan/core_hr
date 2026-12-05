@@ -1,9 +1,10 @@
-import postgres from "postgres";
+﻿import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import bcrypt from "bcryptjs";
 import { and, eq, isNull } from "drizzle-orm";
 import { config } from "../config/index.js";
 import * as schema from "./schema/index.js";
+import { getPostgresSslOption } from "./pg-options.js";
 
 /**
  * Dedicated, standalone CLI provisioning script for Platform SuperAdmin.
@@ -18,8 +19,11 @@ async function provisionSuperAdmin() {
   if (!targetPassword || !targetPassword.trim()) {
     throw new Error("SUPERADMIN_PASSWORD must be set.");
   }
-  
-  const client = postgres(config.databaseUrl, { max: 1 });
+
+  const client = postgres(config.databaseUrl, {
+    max: 1,
+    ssl: getPostgresSslOption(config.databaseUrl),
+  });
   const db = drizzle(client, { schema });
 
   try {
