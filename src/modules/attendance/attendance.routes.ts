@@ -80,10 +80,37 @@ async function getEffectiveShiftForUser(
   return orgDefault || DEFAULT_SHIFT_CONFIG;
 }
 
+function getNowInTimezone(now = new Date(), timeZone = config.appTimezone) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const get = (type: string) => parts.find((part) => part.type === type)?.value || "00";
+  const year = get("year");
+  const month = get("month");
+  const day = get("day");
+  const hour = get("hour");
+  const minute = get("minute");
+  const second = get("second");
+  return {
+    date: `${year}-${month}-${day}`,
+    time: `${hour}:${minute}:${second}`,
+    hours: Number(hour),
+    minutes: Number(minute),
+  };
+}
+
 function evaluateCheckInTiming(now: Date, shift: EffectiveShiftConfig) {
   const [startH, startM] = shift.startTime.split(":").map(Number);
   const startTotalMinutes = (startH || 9) * 60 + (startM || 0);
-  const nowTotalMinutes = now.getHours() * 60 + now.getMinutes();
+  const localNow = getNowInTimezone(now);
+  const nowTotalMinutes = localNow.hours * 60 + localNow.minutes;
   const diffMinutes = Math.max(0, nowTotalMinutes - startTotalMinutes);
   const isLate = diffMinutes > shift.gracePeriodMinutes;
   const isHalfDay = diffMinutes > shift.halfDayThresholdMinutes;
@@ -600,7 +627,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
   app.get("/summary", async (request, reply) => {
     const userId = request.user.userId;
     const now = new Date();
-    const today = now.toISOString().split("T")[0];
+    const today = getNowInTimezone(now).date;
     const year = now.getUTCFullYear();
     const month = now.getUTCMonth(); // 0-indexed; same calendar as today's ISO date
 
@@ -788,7 +815,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
         return reply.status(400).send({ message: "No organization associated with user" });
       }
 
-      const targetDate = request.query?.date || new Date().toISOString().split("T")[0];
+      const targetDate = request.query?.date || getNowInTimezone().date;
       const hasOrgScope = hasAnyEffectivePermission(await getUserEffectivePermissions(request.user.userId), ["employees:view_all", "employees:manage", "attendance:manage"]);
 
       const conditions = [
@@ -854,11 +881,10 @@ export const attendanceRoutes: FastifyPluginAsync = async (
   }>("/check-in", async (request, reply) => {
     const { userId, orgId } = request.user;
     const body = request.body || {};
-    const today = new Date().toISOString().split("T")[0];
     const now = new Date();
-    const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(
-      now.getMinutes(),
-    ).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
+    const localNow = getNowInTimezone(now);
+    const today = localNow.date;
+    const timeStr = localNow.time;
 
     let matchedBranch: typeof officeLocations.$inferSelect | null = null;
     let nearestBranch: typeof officeLocations.$inferSelect | null = null;
@@ -1098,11 +1124,10 @@ export const attendanceRoutes: FastifyPluginAsync = async (
   }>("/check-out", async (request, reply) => {
     const { userId, orgId } = request.user;
     const body = request.body || {};
-    const today = new Date().toISOString().split("T")[0];
     const now = new Date();
-    const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(
-      now.getMinutes(),
-    ).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
+    const localNow = getNowInTimezone(now);
+    const today = localNow.date;
+    const timeStr = localNow.time;
 
     let matchedBranch: typeof officeLocations.$inferSelect | null = null;
     let nearestBranch: typeof officeLocations.$inferSelect | null = null;
@@ -1240,7 +1265,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     if (existing.clockInTime) {
       const [inH, inM] = existing.clockInTime.split(":").map(Number);
       const totalIn = inH * 60 + inM;
-      const totalOut = now.getHours() * 60 + now.getMinutes();
+      const totalOut = localNow.hours * 60 + localNow.minutes;
       workMinutes = Math.max(0, totalOut - totalIn);
     }
 
@@ -1637,12 +1662,9 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       }
 
       const now = new Date();
-      const targetDate = body.date || now.toISOString().split("T")[0];
-      const timeStr =
-        body.timestamp ||
-        `${String(now.getHours()).padStart(2, "0")}:${String(
-          now.getMinutes(),
-        ).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
+      const localNow = getNowInTimezone(now);
+      const targetDate = body.date || localNow.date;
+      const timeStr = body.timestamp || localNow.time;
 
       const [inH, inM] = timeStr.split(":").map(Number);
       const isLate =
