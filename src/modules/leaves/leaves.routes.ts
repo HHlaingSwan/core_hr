@@ -53,18 +53,20 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
         const balances = await db
           .select()
           .from(leaveBalances)
-          .where(eq(leaveBalances.userId, userId));
+          .where(and(eq(leaveBalances.userId, userId), eq(leaveBalances.year, new Date().getFullYear())));
 
         return balances.map((b) => {
           const allocated = parseFloat(b.allocatedDays);
           const used = parseFloat(b.usedDays);
           const pending = parseFloat(b.pendingDays);
-          const available = Math.max(0, allocated - used - pending);
+          const carriedOver = parseFloat(b.carriedOverDays);
+          const available = Math.max(0, allocated + carriedOver - used - pending);
           return {
             leaveType: b.leaveType,
             allocatedDays: allocated,
             usedDays: used,
             pendingDays: pending,
+            carriedOverDays: carriedOver,
             availableDays: available,
           };
         });
@@ -216,6 +218,14 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
     if (!body.leaveType || !body.startDate || !body.endDate || !body.reason) {
       return reply.status(400).send({ message: "leaveType, startDate, endDate, and reason are required" });
     }
+    const normalizedType = body.leaveType.toLowerCase();
+    const canonicalTypes: Record<string, string> = {
+      earned: "Annual", annual: "Annual", medical: "Sick", sick: "Sick",
+      casual: "Casual", unpaid: "Unpaid", maternity: "Maternity",
+      paternity: "Paternity", compassionate: "Compassionate", study: "Study",
+    };
+    const canonicalType = canonicalTypes[normalizedType];
+    if (!canonicalType) return reply.status(400).send({ message: "Unknown leave type" });
 
     const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
     if (!user) {
@@ -249,16 +259,13 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
 
     // Enforce organization leave policy rules (half-day & medical certificate threshold)
     if (orgId) {
-      const normalizedType = body.leaveType.toLowerCase();
       const policyMatch = await db
         .select()
         .from(leavePolicies)
         .where(eq(leavePolicies.orgId, orgId));
       const matched = policyMatch.find(
         (p) =>
-          p.leaveType.toLowerCase() === normalizedType ||
-          (normalizedType === "medical" && p.leaveType.toLowerCase() === "sick") ||
-          (normalizedType === "earned" && p.leaveType.toLowerCase() === "annual")
+          canonicalTypes[p.leaveType.toLowerCase()] === canonicalType
       );
       if (matched) {
         if (body.isHalfDay && !matched.allowHalfDay) {
@@ -277,8 +284,23 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
 
     const code = `LR-${Date.now().toString().slice(-6)}`;
 
-    // Atomic leave submission, balance deduction, and audit log via Drizzle Transaction
-    const created = await db.transaction(async (tx) => {
+    // Reserve available balance before creating the request, all in one transaction.
+    const result = await db.transaction(async (tx) => {
+      const [balance] = await tx.select({ id: leaveBalances.id }).from(leaveBalances).where(
+        and(eq(leaveBalances.userId, userId),
+          inArray(sql<string>`lower(${leaveBalances.leaveType})`,
+            canonicalType === "Annual" ? ["annual", "earned"] :
+            canonicalType === "Sick" ? ["sick", "medical"] : [canonicalType.toLowerCase()]),
+          eq(leaveBalances.year, new Date().getFullYear()))
+      ).limit(1);
+      if (!balance) return { error: `No ${canonicalType} leave balance is configured` };
+      const [reserved] = await tx.update(leaveBalances)
+        .set({ pendingDays: sql`${leaveBalances.pendingDays} + ${daysCount}`, updatedAt: new Date() })
+        .where(and(eq(leaveBalances.id, balance.id),
+          sql`${leaveBalances.allocatedDays} + ${leaveBalances.carriedOverDays} - ${leaveBalances.usedDays} - ${leaveBalances.pendingDays} >= ${daysCount}`))
+        .returning({ id: leaveBalances.id });
+      if (!reserved) return { error: `Insufficient ${canonicalType} leave balance` };
+
       // 1. Insert leave request with N+1 line manager auto-assigned as approver
       const [newRequest] = await tx
         .insert(leaveRequests)
@@ -286,7 +308,7 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
           orgId: orgId || null,
           code,
           userId,
-          leaveType: body.leaveType,
+          leaveType: canonicalType,
           startDate: body.startDate,
           endDate: body.endDate,
           isHalfDay: body.isHalfDay,
@@ -299,28 +321,7 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
         })
         .returning();
 
-      // 2. Increment pendingDays in leaveBalances
-      const [balance] = await tx
-        .select()
-        .from(leaveBalances)
-        .where(
-          and(
-            eq(leaveBalances.userId, userId),
-            eq(leaveBalances.leaveType, body.leaveType),
-            eq(leaveBalances.year, new Date().getFullYear())
-          )
-        )
-        .limit(1);
-
-      if (balance) {
-        const newPending = (parseFloat(balance.pendingDays) + daysCount).toFixed(2);
-        await tx
-          .update(leaveBalances)
-          .set({ pendingDays: newPending, updatedAt: new Date() })
-          .where(eq(leaveBalances.id, balance.id));
-      }
-
-      // 3. Log to audit trail
+      // 2. Log to audit trail
       await tx.insert(leaveAuditLogs).values({
         orgId: orgId || null,
         requestId: newRequest.id,
@@ -331,8 +332,10 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
         comment: body.reason,
       });
 
-      return newRequest;
+      return { created: newRequest };
     });
+    if ("error" in result) return reply.status(400).send({ message: result.error });
+    const created = result.created!;
 
     // Invalidate leave balances cache in Redis
     await cacheService.del(`omni:leaves:balances:${userId}`);

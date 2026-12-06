@@ -7,6 +7,7 @@ import { users, departments, refreshTokens } from "../../db/schema/users.js";
 import { roles, rolePermissions, userRoles } from "../../db/schema/permissions.js";
 import { officeLocations, shifts, shiftAssignments, attendanceRecords } from "../../db/schema/attendance.js";
 import { leaveBalances, leavePolicies, leaveRequests } from "../../db/schema/leaves.js";
+import { cacheService } from "../../services/cache.service.js";
 import { validateAvatarUrl } from "../../utils/avatar.js";
 import {
   authenticate,
@@ -113,7 +114,8 @@ function buildDefaultLeaveBalances(
   return source.map((item) => ({
     orgId,
     userId,
-    leaveType: item.leaveType,
+    leaveType: item.leaveType.toLowerCase() === "earned" ? "Annual"
+      : item.leaveType.toLowerCase() === "medical" ? "Sick" : item.leaveType,
     year,
     allocatedDays: item.allocatedDays,
     usedDays: "0.00",
@@ -123,6 +125,88 @@ function buildDefaultLeaveBalances(
 }
 
 export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
+  const manageLeaveBalances = authorizeRoleOrPermission(
+    ["admin", "hr", "c_level"],
+    ["employees:manage"]
+  );
+
+  app.get<{ Params: { id: string } }>(
+    "/:id/leave-balances",
+    { preHandler: [authenticate, manageLeaveBalances] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) return reply.status(403).send({ message: "Organization is required" });
+      const [employee] = await db.select({ id: users.id }).from(users)
+        .where(and(eq(users.id, request.params.id), eq(users.orgId, orgId))).limit(1);
+      if (!employee) return reply.status(404).send({ message: "Employee not found" });
+      const balances = await db.select().from(leaveBalances).where(
+        and(eq(leaveBalances.userId, employee.id), eq(leaveBalances.year, new Date().getFullYear()))
+      );
+      return reply.send(balances.map((balance) => ({
+        leaveType: balance.leaveType,
+        allocatedDays: Number(balance.allocatedDays),
+        usedDays: Number(balance.usedDays),
+        pendingDays: Number(balance.pendingDays),
+        carriedOverDays: Number(balance.carriedOverDays),
+      })));
+    }
+  );
+
+  app.put<{
+    Params: { id: string };
+    Body: { entitlements: Record<string, number> };
+  }>(
+    "/:id/leave-balances",
+    { preHandler: [authenticate, manageLeaveBalances] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) return reply.status(403).send({ message: "Organization is required" });
+      const [employee] = await db.select({ id: users.id }).from(users)
+        .where(and(eq(users.id, request.params.id), eq(users.orgId, orgId))).limit(1);
+      if (!employee) return reply.status(404).send({ message: "Employee not found" });
+
+      const allowed = ["Casual", "Sick", "Annual", "Maternity", "Paternity", "Unpaid", "Compassionate", "Study"];
+      const entries = Object.entries(request.body?.entitlements ?? {});
+      if (entries.length === 0 || entries.some(([type, days]) =>
+        !allowed.includes(type) || typeof days !== "number" || !Number.isFinite(days) || days < 0 || days > 365
+      )) {
+        return reply.status(400).send({ message: "Provide valid leave entitlements (0–365 days)" });
+      }
+
+      const year = new Date().getFullYear();
+      try {
+        await db.transaction(async (tx) => {
+          for (const [type, days] of entries) {
+            const aliases = type === "Annual" ? ["annual", "earned"] : type === "Sick" ? ["sick", "medical"] : [type.toLowerCase()];
+            const [balance] = await tx.select({ id: leaveBalances.id }).from(leaveBalances).where(
+              and(eq(leaveBalances.userId, employee.id), eq(leaveBalances.year, year),
+                inArray(sql<string>`lower(${leaveBalances.leaveType})`, aliases))
+            ).limit(1);
+            if (balance) {
+              const [updated] = await tx.update(leaveBalances)
+                .set({ allocatedDays: days.toFixed(2), version: sql`${leaveBalances.version} + 1`, updatedAt: new Date() })
+                .where(and(eq(leaveBalances.id, balance.id),
+                  sql`${leaveBalances.usedDays} + ${leaveBalances.pendingDays} <= ${days} + ${leaveBalances.carriedOverDays}`))
+                .returning({ id: leaveBalances.id });
+              if (!updated) throw new Error("ENTITLEMENT_BELOW_RESERVED");
+            } else {
+              await tx.insert(leaveBalances).values({
+                orgId, userId: employee.id, year, leaveType: type, allocatedDays: days.toFixed(2),
+              });
+            }
+          }
+        });
+      } catch (error) {
+        if (error instanceof Error && error.message === "ENTITLEMENT_BELOW_RESERVED") {
+          return reply.status(409).send({ message: "Entitlement cannot be less than days already used or pending" });
+        }
+        throw error;
+      }
+      await cacheService.del(`omni:leaves:balances:${employee.id}`);
+      return reply.send({ message: "Leave entitlements updated" });
+    }
+  );
+
   // 1. Get Employees Directory (Scoped to user's Organization with Backward-Compatible Pagination)
   app.get<{
     Querystring: {

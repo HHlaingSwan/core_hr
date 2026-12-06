@@ -1,7 +1,7 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { users, refreshTokens, departments } from "../../db/schema/users.js";
 import { organizations } from "../../db/schema/organizations.js";
@@ -234,11 +234,16 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       return reply.status(400).send({ message: "Invalid client platform" });
     }
 
-    const [user] = await db
-      .select()
+    const [account] = await db
+      .select({ user: users, branchName: officeLocations.name })
       .from(users)
+      .leftJoin(
+        officeLocations,
+        and(eq(users.branchId, officeLocations.id), eq(users.orgId, officeLocations.orgId)),
+      )
       .where(eq(users.email, email))
       .limit(1);
+    const user = account?.user;
 
     if (!user) {
       return reply.status(401).send({ message: "Invalid email or password" });
@@ -304,6 +309,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         orgId: user.orgId,
         isOrgAdmin: effective.isOrgAdmin,
         branchId: user.branchId,
+        branchName: account.branchName,
         employeeCode: user.employeeCode,
         fullName: user.name,
         gender: user.gender || undefined,
@@ -331,11 +337,16 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   // 3. Get current user profile
   app.get("/me", { preHandler: [authenticate] }, async (request, reply) => {
     const userId = request.user.userId;
-    const [user] = await db
-      .select()
+    const [account] = await db
+      .select({ user: users, branchName: officeLocations.name })
       .from(users)
+      .leftJoin(
+        officeLocations,
+        and(eq(users.branchId, officeLocations.id), eq(users.orgId, officeLocations.orgId)),
+      )
       .where(eq(users.id, userId))
       .limit(1);
+    const user = account?.user;
 
     if (!user) {
       return reply.status(404).send({ message: "User not found" });
@@ -349,6 +360,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       orgId: user.orgId,
       isOrgAdmin: effective.isOrgAdmin,
       branchId: user.branchId,
+      branchName: account.branchName,
       employeeCode: user.employeeCode,
       fullName: user.name,
       email: user.email,
