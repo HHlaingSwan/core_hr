@@ -1,27 +1,56 @@
 services:
+  backend:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 5050
+      DATABASE_URL: "postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-workhub}"
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: "${JWT_SECRET:?JWT_SECRET must be set in .env}"
+      JWT_REFRESH_SECRET: "${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET must be set in .env}"
+    ports:
+      - "9984:5050"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # Run migrations/seeding only when explicitly requested, not on every start.
+    command: ["node", "dist/index.js"]
+
   postgres:
     image: postgres:16-alpine
-    container_name: omni_hr_postgres
+    container_name: work_hub_postgres
     restart: unless-stopped
     environment:
       POSTGRES_USER: "${POSTGRES_USER:-postgres}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}"
       POSTGRES_DB: "${POSTGRES_DB:-workhub}"
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     volumes:
       - omni_hr_pgdata:/var/lib/postgresql/data
 
   redis:
     image: redis:7-alpine
-    container_name: omni_hr_redis
+    container_name: work_hub_redis
     restart: unless-stopped
     command: redis-server --appendonly yes
-    ports:
-      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     volumes:
       - omni_hr_redisdata:/data
 
 volumes:
-  omni_hr_pgdata:
-  omni_hr_redisdata:
+  work_hub_pgdata:
+  work_hub_redisdata:

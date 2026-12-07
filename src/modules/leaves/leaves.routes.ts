@@ -182,6 +182,7 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
       employeeName: user.name,
       employeeCode: user.employeeCode,
       department: user.departmentName || "General",
+      avatarUrl: user.avatarUrl || null,
       leaveType: req.leaveType,
       startDate: req.startDate,
       endDate: req.endDate,
