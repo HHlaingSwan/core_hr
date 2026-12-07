@@ -1,6 +1,9 @@
+name: work_hub
+
 services:
   backend:
     build: .
+    container_name: work_hub_backend
     restart: unless-stopped
     env_file:
       - .env
