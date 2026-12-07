@@ -21,6 +21,12 @@ services:
         condition: service_healthy
     # Run migrations/seeding only when explicitly requested, not on every start.
     command: ["node", "dist/index.js"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5050/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
   postgres:
     image: postgres:16-alpine
@@ -36,7 +42,7 @@ services:
       timeout: 5s
       retries: 10
     volumes:
-      - omni_hr_pgdata:/var/lib/postgresql/data
+      - work_hub_pgdata:/var/lib/postgresql/data
 
   redis:
     image: redis:7-alpine
@@ -49,7 +55,7 @@ services:
       timeout: 5s
       retries: 10
     volumes:
-      - omni_hr_redisdata:/data
+      - work_hub_redisdata:/data
 
 volumes:
   work_hub_pgdata:
