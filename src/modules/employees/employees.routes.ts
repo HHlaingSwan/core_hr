@@ -125,6 +125,56 @@ function buildDefaultLeaveBalances(
 }
 
 export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
+  /**
+   * Validates that a manager assignment is org-scoped, active, non-self-referential,
+   * and does not introduce a reporting cycle.
+   */
+  async function validateManagerAssignment(
+    orgId: string,
+    employeeId: string | null,
+    managerId: string
+  ): Promise<{ ok: true; managerName: string } | { ok: false; status: number; message: string }> {
+    if (employeeId && managerId === employeeId) {
+      return { ok: false, status: 400, message: "An employee cannot report to themselves." };
+    }
+
+    const orgUsers = await db
+      .select({
+        id: users.id,
+        name: users.name,
+        managerId: users.managerId,
+        active: users.active,
+      })
+      .from(users)
+      .where(eq(users.orgId, orgId));
+
+    const byId = new Map(orgUsers.map((u) => [u.id, u]));
+    const mgr = byId.get(managerId);
+    if (!mgr) {
+      return { ok: false, status: 400, message: "Selected manager does not belong to your organization." };
+    }
+    if (!mgr.active) {
+      return { ok: false, status: 400, message: "Selected manager is inactive." };
+    }
+
+    if (employeeId) {
+      const visited = new Set<string>([employeeId]);
+      let currId: string | null = mgr.id;
+      while (currId) {
+        if (visited.has(currId)) {
+          return {
+            ok: false,
+            status: 400,
+            message: "Cannot assign manager: this would create a circular reporting loop.",
+          };
+        }
+        visited.add(currId);
+        currId = byId.get(currId)?.managerId ?? null;
+      }
+    }
+
+    return { ok: true, managerName: mgr.name };
+  }
   const manageLeaveBalances = authorizeRoleOrPermission(
     ["admin", "hr", "c_level"],
     ["employees:manage"]
@@ -524,7 +574,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       return reply.status(400).send({ message: "User is not associated with an organization" });
     }
 
-    const [members, roleRanks, orgRoles] = await Promise.all([
+    const [members, userRoleRows, orgRoles] = await Promise.all([
       db
         .select({
           id: users.id,
@@ -535,9 +585,11 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           role: users.role,
           roleId: users.roleId,
           isOrgAdmin: users.isOrgAdmin,
+          branchId: users.branchId,
           departmentId: users.departmentId,
           departmentName: users.departmentName,
           designation: users.designation,
+          orgRank: users.orgRank,
           managerId: users.managerId,
           managerName: users.managerName,
           active: users.active,
@@ -548,31 +600,110 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       db
         .select({
           userId: userRoles.userId,
-          minRank: sql<number>`min(${roles.rankLevel})::int`,
+          roleId: roles.id,
         })
         .from(userRoles)
         .innerJoin(roles, eq(userRoles.roleId, roles.id))
-        .where(eq(roles.orgId, orgId))
-        .groupBy(userRoles.userId),
+        .where(eq(roles.orgId, orgId)),
       db
-        .select({ id: roles.id, rankLevel: roles.rankLevel })
+        .select({ id: roles.id, name: roles.name, rankLevel: roles.rankLevel })
         .from(roles)
         .where(eq(roles.orgId, orgId)),
     ]);
 
-    const userRankMap = new Map<string, number>(
-      roleRanks.map((r) => [r.userId, r.minRank])
+    const orgRoleIds = orgRoles.map((r) => r.id);
+    const rolePermRows =
+      orgRoleIds.length > 0
+        ? await db
+            .select({
+              roleId: rolePermissions.roleId,
+              permissionCode: rolePermissions.permissionCode,
+            })
+            .from(rolePermissions)
+            .where(inArray(rolePermissions.roleId, orgRoleIds))
+        : [];
+
+    const permsByRoleId = new Map<string, string[]>();
+    for (const row of rolePermRows) {
+      const list = permsByRoleId.get(row.roleId) ?? [];
+      list.push(row.permissionCode);
+      permsByRoleId.set(row.roleId, list);
+    }
+
+    const roleById = new Map(orgRoles.map((r) => [r.id, r]));
+    const userRoleIdsMap = new Map<string, string[]>();
+    for (const row of userRoleRows) {
+      const list = userRoleIdsMap.get(row.userId) ?? [];
+      list.push(row.roleId);
+      userRoleIdsMap.set(row.userId, list);
+    }
+
+    // Exclude system org_admin accounts unless they explicitly manage active non-admin members
+    const activeNonAdminManagerIds = new Set(
+      members
+        .filter((m) => !m.isOrgAdmin && m.managerId)
+        .map((m) => m.managerId as string)
     );
-    const roleRankById = new Map<string, number>(
-      orgRoles.map((r) => [r.id, r.rankLevel])
+    const visibleMembers = members.filter(
+      (m) => !m.isOrgAdmin || activeNonAdminManagerIds.has(m.id)
     );
 
-    const enrichedMembers = members.map((m) => ({
-      ...m,
-      rankLevel:
-        userRankMap.get(m.id) ??
-        (m.roleId ? roleRankById.get(m.roleId) ?? null : null),
-    }));
+    const visibleIds = new Set(visibleMembers.map((m) => m.id));
+    const rawManagerMap = new Map<string, string | null>(
+      visibleMembers.map((m) => [
+        m.id,
+        m.managerId && m.managerId !== m.id && visibleIds.has(m.managerId)
+          ? m.managerId
+          : null,
+      ])
+    );
+
+    // Break any legacy reporting cycles so the client always receives a valid forest
+    const safeManagerMap = new Map<string, string | null>();
+    for (const m of visibleMembers) {
+      let curr: string | null = rawManagerMap.get(m.id) ?? null;
+      const visited = new Set<string>([m.id]);
+      let hasCycle = false;
+      while (curr) {
+        if (visited.has(curr)) {
+          hasCycle = true;
+          break;
+        }
+        visited.add(curr);
+        curr = rawManagerMap.get(curr) ?? null;
+      }
+      safeManagerMap.set(m.id, hasCycle ? null : (rawManagerMap.get(m.id) ?? null));
+    }
+
+    const enrichedMembers = visibleMembers.map((m) => {
+      const assignedIds = userRoleIdsMap.get(m.id) ?? [];
+      const memberRoleIds =
+        assignedIds.length > 0 ? assignedIds : m.roleId ? [m.roleId] : [];
+      const resolvedRoles = memberRoleIds
+        .map((id) => roleById.get(id))
+        .filter((r): r is { id: string; name: string; rankLevel: number } => Boolean(r))
+        .sort((a, b) => a.rankLevel - b.rankLevel);
+
+      const primaryRole = resolvedRoles[0] ?? null;
+      const roleRank = primaryRole ? primaryRole.rankLevel : null;
+      const roleName = primaryRole ? primaryRole.name : null;
+      const effectiveRank = m.orgRank ?? roleRank;
+      const permissions = Array.from(
+        new Set(memberRoleIds.flatMap((id) => permsByRoleId.get(id) ?? []))
+      );
+      const safeMgrId = safeManagerMap.get(m.id) ?? null;
+
+      return {
+        ...m,
+        managerId: safeMgrId,
+        managerName: safeMgrId ? m.managerName : null,
+        orgRank: m.orgRank ?? null,
+        roleRank,
+        roleName,
+        rankLevel: effectiveRank,
+        permissions,
+      };
+    });
 
     return reply.send({
       count: enrichedMembers.length,
@@ -594,6 +725,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       branchId?: string;
       shiftId?: string;
       designation?: string;
+      orgRank?: number | null;
       managerId?: string;
       employmentType?: string;
       employmentStatus?: string;
@@ -636,6 +768,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       branchId,
       shiftId,
       designation,
+      orgRank,
       managerId,
       employmentType = "Full-time",
       employmentStatus = "active",
@@ -718,21 +851,30 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       return reply.status(400).send({ message: "Selected shift does not belong to your organization." });
     }
 
-    // Resolve manager name
+    // Resolve & validate manager
     let resolvedManagerName: string | null = null;
     if (managerId) {
-      const [mgr] = await db
-        .select()
-        .from(users)
-        .where(eq(users.id, managerId))
-        .limit(1);
-      if (mgr) resolvedManagerName = mgr.name;
+      const mgrCheck = await validateManagerAssignment(orgId, null, managerId);
+      if (!mgrCheck.ok) {
+        return reply.status(mgrCheck.status).send({ message: mgrCheck.message });
+      }
+      resolvedManagerName = mgrCheck.managerName;
     }
 
     // Hash initial password
     const { validIds: resolvedRoleIds, invalidCount } = await resolveOrgRoleIds(orgId, roleIds, roleId);
     if (invalidCount > 0) {
       return reply.status(400).send({ message: "One or more selected roles do not belong to your organization." });
+    }
+
+    let resolvedRoleName: string | null = null;
+    if (!designation && resolvedRoleIds[0]) {
+      const [primaryRoleRow] = await db
+        .select({ name: roles.name })
+        .from(roles)
+        .where(eq(roles.id, resolvedRoleIds[0]))
+        .limit(1);
+      resolvedRoleName = primaryRoleRow?.name ?? null;
     }
 
     const passwordHash = resolvedInitialPassword;
@@ -758,7 +900,8 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           permissions: null,
           departmentId: departmentId || null,
           departmentName: resolvedDepartmentName,
-          designation: designation || defaultDesignationForRole(role),
+          designation: designation || resolvedRoleName || defaultDesignationForRole(role),
+          orgRank: typeof orgRank === "number" ? orgRank : null,
           managerId: managerId || null,
           managerName: resolvedManagerName,
           employmentType: employmentType || "Full-time",
@@ -853,6 +996,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       departmentId?: string;
       branchId?: string | null;
       designation?: string;
+      orgRank?: number | null;
       managerId?: string | null;
       employmentType?: string;
       employmentStatus?: string;
@@ -918,8 +1062,14 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     if (body.managerId === null) {
       resolvedManagerName = null;
     } else if (body.managerId && body.managerId !== existing.managerId) {
-      const [mgr] = await db.select().from(users).where(eq(users.id, body.managerId)).limit(1);
-      if (mgr) resolvedManagerName = mgr.name;
+      const targetOrgId = orgId || existing.orgId;
+      if (targetOrgId) {
+        const mgrCheck = await validateManagerAssignment(targetOrgId, id, body.managerId);
+        if (!mgrCheck.ok) {
+          return reply.status(mgrCheck.status).send({ message: mgrCheck.message });
+        }
+        resolvedManagerName = mgrCheck.managerName;
+      }
     }
 
     let nextStatus = body.employmentStatus ?? existing.employmentStatus;
@@ -980,6 +1130,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           departmentName: resolvedDepartmentName,
           branchId: body.branchId !== undefined ? body.branchId : existing.branchId,
           designation: body.designation ?? existing.designation,
+          orgRank: body.orgRank !== undefined ? body.orgRank : existing.orgRank,
           managerId: body.managerId !== undefined ? body.managerId : existing.managerId,
           managerName: resolvedManagerName,
           employmentType: body.employmentType ?? existing.employmentType,
@@ -1020,6 +1171,13 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
             }))
           );
         }
+      }
+
+      if (row && body.name && body.name !== existing.name && row.orgId) {
+        await tx
+          .update(users)
+          .set({ managerName: row.name })
+          .where(and(eq(users.orgId, row.orgId), eq(users.managerId, id)));
       }
 
       if (row && !nextActive) {

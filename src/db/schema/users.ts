@@ -54,6 +54,7 @@ export const users = pgTable(
     }),
     departmentName: text("department_name"),
     designation: text("designation"),
+    orgRank: integer("org_rank"),
     managerId: uuid("manager_id"),
     managerName: text("manager_name"),
     employmentType: text("employment_type").default("Full-time"),
