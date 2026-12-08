@@ -1,5 +1,5 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
-import { eq, and, desc, ne, sql, or, isNull, inArray } from "drizzle-orm";
+import { eq, and, desc, ne, sql, or, isNull, inArray, lte, gte, notInArray } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { leaveBalances, leaveRequests, leaveAuditLogs, publicHolidays, leavePolicies } from "../../db/schema/leaves.js";
 import { attendanceAuditLogs, officeLocations } from "../../db/schema/attendance.js";
@@ -219,6 +219,12 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
     if (!body.leaveType || !body.startDate || !body.endDate || !body.reason) {
       return reply.status(400).send({ message: "leaveType, startDate, endDate, and reason are required" });
     }
+    if (body.endDate < body.startDate) {
+      return reply.status(400).send({ message: "End date cannot be earlier than start date." });
+    }
+    if (body.isHalfDay && body.startDate !== body.endDate) {
+      return reply.status(400).send({ message: "Half-day leave can only be requested for a single day." });
+    }
     const normalizedType = body.leaveType.toLowerCase();
     const canonicalTypes: Record<string, string> = {
       earned: "Annual", annual: "Annual", medical: "Sick", sick: "Sick",
@@ -285,8 +291,64 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
 
     const code = `LR-${Date.now().toString().slice(-6)}`;
 
-    // Reserve available balance before creating the request, all in one transaction.
+    // Check date overlaps and reserve available balance before creating the request, all in one transaction.
+    const normalizeHalfDayPeriod = (period: string | null | undefined) => {
+      const p = period?.trim().toLowerCase();
+      if (p === "am" || p === "morning" || p === "first_half") return "am";
+      if (p === "pm" || p === "afternoon" || p === "second_half") return "pm";
+      return p || null;
+    };
+
     const result = await db.transaction(async (tx) => {
+      const overlappingCandidates = await tx
+        .select({
+          id: leaveRequests.id,
+          code: leaveRequests.code,
+          leaveType: leaveRequests.leaveType,
+          startDate: leaveRequests.startDate,
+          endDate: leaveRequests.endDate,
+          isHalfDay: leaveRequests.isHalfDay,
+          halfDayPeriod: leaveRequests.halfDayPeriod,
+        })
+        .from(leaveRequests)
+        .where(
+          and(
+            eq(leaveRequests.userId, userId),
+            notInArray(leaveRequests.status, ["draft", "rejected", "cancelled"]),
+            lte(leaveRequests.startDate, body.endDate),
+            gte(leaveRequests.endDate, body.startDate)
+          )
+        );
+
+      const newPeriod = normalizeHalfDayPeriod(body.halfDayPeriod);
+      const overlap = overlappingCandidates.find((r) => {
+        const isSameSingleDay =
+          r.startDate === r.endDate &&
+          body.startDate === body.endDate &&
+          r.startDate === body.startDate;
+        const existingPeriod = normalizeHalfDayPeriod(r.halfDayPeriod);
+        if (
+          isSameSingleDay &&
+          r.leaveType !== canonicalType &&
+          r.isHalfDay &&
+          body.isHalfDay &&
+          existingPeriod &&
+          newPeriod &&
+          existingPeriod !== newPeriod
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+      if (overlap) {
+        return {
+          ok: false as const,
+          status: 409 as const,
+          error: `Dates overlap with existing leave request ${overlap.code} (${overlap.startDate} to ${overlap.endDate}).`,
+        };
+      }
+
       const [balance] = await tx.select({ id: leaveBalances.id }).from(leaveBalances).where(
         and(eq(leaveBalances.userId, userId),
           inArray(sql<string>`lower(${leaveBalances.leaveType})`,
@@ -294,13 +356,13 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
             canonicalType === "Sick" ? ["sick", "medical"] : [canonicalType.toLowerCase()]),
           eq(leaveBalances.year, new Date().getFullYear()))
       ).limit(1);
-      if (!balance) return { error: `No ${canonicalType} leave balance is configured` };
+      if (!balance) return { ok: false as const, status: 400 as const, error: `No ${canonicalType} leave balance is configured` };
       const [reserved] = await tx.update(leaveBalances)
         .set({ pendingDays: sql`${leaveBalances.pendingDays} + ${daysCount}`, updatedAt: new Date() })
         .where(and(eq(leaveBalances.id, balance.id),
           sql`${leaveBalances.allocatedDays} + ${leaveBalances.carriedOverDays} - ${leaveBalances.usedDays} - ${leaveBalances.pendingDays} >= ${daysCount}`))
         .returning({ id: leaveBalances.id });
-      if (!reserved) return { error: `Insufficient ${canonicalType} leave balance` };
+      if (!reserved) return { ok: false as const, status: 400 as const, error: `Insufficient ${canonicalType} leave balance` };
 
       // 1. Insert leave request with N+1 line manager auto-assigned as approver
       const [newRequest] = await tx
@@ -333,10 +395,10 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
         comment: body.reason,
       });
 
-      return { created: newRequest };
+      return { ok: true as const, created: newRequest };
     });
-    if ("error" in result) return reply.status(400).send({ message: result.error });
-    const created = result.created!;
+    if (!result.ok) return reply.status(result.status).send({ message: result.error });
+    const created = result.created;
 
     // Invalidate leave balances cache in Redis
     await cacheService.del(`omni:leaves:balances:${userId}`);
@@ -350,7 +412,7 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
         body: `${user.name} submitted a ${created.leaveType} leave request (${created.startDate} to ${created.endDate}).`,
         category: "approvals",
         data: { actionRoute: "/leaves", requestId: created.id },
-        persist: true, // Official record saved to inbox
+        persist: false, // Ephemeral push alert only; actionable request lives in approvals
       });
     }
 

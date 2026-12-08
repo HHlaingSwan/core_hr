@@ -721,6 +721,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       onLeaveDays: stats?.onLeaveCount || 0,
       totalWorkHours,
       currentStatus,
+      gpsCheck: config.gpsCheck,
       todayRecord: todayRecord
         ? {
             id: todayRecord.id,
@@ -734,6 +735,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (
                   ? "Remote"
                   : "Present",
             workHours: Number(((todayRecord.workMinutes || 0) / 60).toFixed(1)),
+            lateMinutes: todayRecord.lateMinutes || 0,
+            isLateCheckIn: (todayRecord.lateMinutes || 0) > 0,
             locationName:
               todayRecord.locationName || "Office Geofence Verified",
             note: todayRecord.note || undefined,
@@ -1102,6 +1105,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
               : "Present",
       approvalStatus: record.approvalStatus,
       lateMinutes: record.lateMinutes || 0,
+      isLateCheckIn: (record.lateMinutes || 0) > 0,
       workHours: 0,
       locationName: record.locationName,
       isOutsideGeofence,
