@@ -15,6 +15,13 @@
       "when": 1796476451528,
       "tag": "0001_departments_branch_id",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796800000000,
+      "tag": "0002_users_org_rank",
+      "breakpoints": true
     }
   ]
 }
