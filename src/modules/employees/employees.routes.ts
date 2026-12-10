@@ -595,7 +595,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           active: users.active,
         })
         .from(users)
-        .where(and(eq(users.orgId, orgId), eq(users.active, true)))
+        .where(and(eq(users.orgId, orgId), eq(users.active, true), eq(users.isOrgAdmin, false)))
         .orderBy(users.employeeCode),
       db
         .select({
@@ -638,14 +638,9 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       userRoleIdsMap.set(row.userId, list);
     }
 
-    // Exclude system org_admin accounts unless they explicitly manage active non-admin members
-    const activeNonAdminManagerIds = new Set(
-      members
-        .filter((m) => !m.isOrgAdmin && m.managerId)
-        .map((m) => m.managerId as string)
-    );
+    // Exclude system org_admin accounts from the organization chart
     const visibleMembers = members.filter(
-      (m) => !m.isOrgAdmin || activeNonAdminManagerIds.has(m.id)
+      (m) => !m.isOrgAdmin && m.role.toLowerCase() !== "org_admin"
     );
 
     const visibleIds = new Set(visibleMembers.map((m) => m.id));

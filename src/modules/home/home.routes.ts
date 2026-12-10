@@ -75,6 +75,94 @@ export const homeRoutes: FastifyPluginAsync = async (app) => {
           .where(and(eq(publicHolidays.orgId, orgId), gte(publicHolidays.date, today)))
           .orderBy(asc(publicHolidays.date)).limit(3)
       : [];
+
+    let attendanceTrend: Array<{ date: string; present: number; late: number; onLeave: number }> = [];
+    let departmentPresence: Array<{ department: string; total: number; present: number }> = [];
+
+    if (canSeeOrganization || isManager) {
+      const dateList: string[] = [];
+      const baseDate = new Date(`${today}T00:00:00Z`);
+      for (let i = 13; i >= 0; i--) {
+        const d = new Date(baseDate);
+        d.setUTCDate(baseDate.getUTCDate() - i);
+        dateList.push(d.toISOString().slice(0, 10));
+      }
+      const startDate14 = dateList[0];
+
+      const [dailyAttendanceRows, rangeLeaves, deptRows] = await Promise.all([
+        db
+          .select({
+            date: attendanceRecords.date,
+            present: sql<number>`count(distinct case when ${attendanceRecords.clockInTime} is not null then ${attendanceRecords.userId} end)::int`,
+            late: sql<number>`count(distinct case when ${attendanceRecords.lateMinutes} > 0 then ${attendanceRecords.userId} end)::int`,
+          })
+          .from(attendanceRecords)
+          .innerJoin(users, eq(attendanceRecords.userId, users.id))
+          .where(
+            and(
+              staffFilter,
+              gte(attendanceRecords.date, startDate14),
+              lte(attendanceRecords.date, today),
+            ),
+          )
+          .groupBy(attendanceRecords.date),
+        db
+          .select({
+            userId: leaveRequests.userId,
+            startDate: leaveRequests.startDate,
+            endDate: leaveRequests.endDate,
+          })
+          .from(leaveRequests)
+          .innerJoin(users, eq(leaveRequests.userId, users.id))
+          .where(
+            and(
+              staffFilter,
+              eq(leaveRequests.orgId, orgId),
+              lte(leaveRequests.startDate, today),
+              gte(leaveRequests.endDate, startDate14),
+              inArray(leaveRequests.status, ["approved", "pending_hr", "sent_payroll", "processing", "completed"]),
+            ),
+          ),
+        db
+          .select({
+            department: sql<string>`coalesce(nullif(trim(${users.departmentName}), ''), 'General')`,
+            total: sql<number>`count(distinct ${users.id})::int`,
+            present: sql<number>`count(distinct case when ${attendanceRecords.date} = ${today} and ${attendanceRecords.clockInTime} is not null then ${attendanceRecords.userId} end)::int`,
+          })
+          .from(users)
+          .leftJoin(
+            attendanceRecords,
+            and(eq(attendanceRecords.userId, users.id), eq(attendanceRecords.date, today)),
+          )
+          .where(staffFilter)
+          .groupBy(sql`coalesce(nullif(trim(${users.departmentName}), ''), 'General')`)
+          .orderBy(sql`count(distinct ${users.id}) desc`)
+          .limit(8),
+      ]);
+
+      const attByDate = new Map(dailyAttendanceRows.map((r) => [r.date, r]));
+      const leaveUsersByDate = new Map<string, Set<string>>();
+      for (const lv of rangeLeaves) {
+        for (const d of dateList) {
+          if (d >= lv.startDate && d <= lv.endDate) {
+            if (!leaveUsersByDate.has(d)) leaveUsersByDate.set(d, new Set());
+            leaveUsersByDate.get(d)!.add(lv.userId);
+          }
+        }
+      }
+
+      attendanceTrend = dateList.map((d) => {
+        const rec = attByDate.get(d);
+        return {
+          date: d,
+          present: rec?.present ?? 0,
+          late: rec?.late ?? 0,
+          onLeave: leaveUsersByDate.get(d)?.size ?? 0,
+        };
+      });
+      departmentPresence = deptRows;
+    }
+
     return {
       date: today,
       audience: isManager ? "manager" : actor.role,
@@ -85,6 +173,8 @@ export const homeRoutes: FastifyPluginAsync = async (app) => {
       },
       pending: { leaves: pendingRow.value, attendanceCorrections: regularizationRow.value },
       pendingLeaves, peopleOut, holidays,
+      attendanceTrend,
+      departmentPresence,
     };
   });
 
