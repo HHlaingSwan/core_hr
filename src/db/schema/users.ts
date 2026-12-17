@@ -118,6 +118,7 @@ export const refreshTokens = pgTable(
   },
   (table) => [
     index("idx_refresh_tokens_user").on(table.userId),
+    index("idx_refresh_tokens_active").on(table.userId, table.expiresAt).where(sql`${table.isRevoked} = false`),
   ]
 );
 

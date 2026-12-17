@@ -46,11 +46,29 @@ export async function trackQueryTime<T>(label: string, queryFn: () => Promise<T>
   }
 }
 
+function resolvePreparedStatements(databaseUrl: string, explicit?: boolean): boolean {
+  if (explicit !== undefined) return explicit;
+  try {
+    const parsed = new URL(databaseUrl);
+    // Transaction-mode poolers (e.g. PgBouncer / Supabase Supavisor on 6543) do not support prepared statements
+    if (parsed.port === "6543") return false;
+  } catch {
+    // Fallback to default
+  }
+  return true;
+}
+
 // PostgreSQL connection pool
 const client = postgres(config.databaseUrl, {
   max: 10,
   idle_timeout: 20,
+  max_lifetime: 60 * 30,
   connect_timeout: 15,
+  prepare: resolvePreparedStatements(config.databaseUrl, config.dbPrepare),
+  connection: {
+    statement_timeout: 30000,
+    idle_in_transaction_session_timeout: 30000,
+  },
   ssl: getPostgresSslOption(config.databaseUrl),
 });
 

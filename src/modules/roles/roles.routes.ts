@@ -17,7 +17,7 @@ import {
   userRoles,
 } from "../../db/schema/permissions.js";
 import { users } from "../../db/schema/users.js";
-import { authenticate, authorizeRoleOrPermission } from "../../middleware/auth.js";
+import { authenticate, authorizeRoleOrPermission, invalidateUserPermissionsCache } from "../../middleware/auth.js";
 import { cacheService } from "../../services/cache.service.js";
 
 export const DEFAULT_PERMISSIONS = [
@@ -365,15 +365,17 @@ export const DEFAULT_SYSTEM_ROLES: SystemRoleDefinition[] = [
 
 export async function seedDefaultPermissions(executor: any = db) {
   try {
-    for (const p of DEFAULT_PERMISSIONS) {
+    if (DEFAULT_PERMISSIONS.length > 0) {
       await executor
         .insert(permissions)
-        .values({
-          code: p.code,
-          name: p.name,
-          description: p.description,
-          module: p.module,
-        })
+        .values(
+          DEFAULT_PERMISSIONS.map((p) => ({
+            code: p.code,
+            name: p.name,
+            description: p.description,
+            module: p.module,
+          })),
+        )
         .onConflictDoNothing();
     }
   } catch {
@@ -415,24 +417,16 @@ export async function seedOrgDefaultRoles(
     createdRolesMap.set(roleDef.code, roleId);
 
     // Ensure permissions are linked in role_permissions
-    for (const permCode of roleDef.permissions) {
-      const [existingPerm] = await executor
-        .select()
-        .from(rolePermissions)
-        .where(
-          and(
-            eq(rolePermissions.roleId, roleId),
-            eq(rolePermissions.permissionCode, permCode),
-          ),
+    if (roleDef.permissions.length > 0 && roleId) {
+      await executor
+        .insert(rolePermissions)
+        .values(
+          roleDef.permissions.map((permCode) => ({
+            roleId,
+            permissionCode: permCode,
+          })),
         )
-        .limit(1);
-
-      if (!existingPerm) {
-        await executor.insert(rolePermissions).values({
-          roleId,
-          permissionCode: permCode,
-        });
-      }
+        .onConflictDoNothing();
     }
   }
 
@@ -1296,6 +1290,7 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         };
       });
 
+      await invalidateUserPermissionsCache();
       return reply.send({
         message: "Role updated successfully",
         role: updatedRole,

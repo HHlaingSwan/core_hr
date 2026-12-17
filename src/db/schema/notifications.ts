@@ -6,9 +6,8 @@ import {
   timestamp,
   jsonb,
   index,
-  uniqueIndex,
 } from "drizzle-orm/pg-core";
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 import { users } from "./users.js";
 import { organizations } from "./organizations.js";
 
@@ -31,9 +30,11 @@ export const userDevices = pgTable(
   },
   (table) => [
     index("idx_user_devices_user_active").on(table.userId, table.isActive),
+    index("idx_user_devices_user_active_partial")
+      .on(table.userId)
+      .where(sql`${table.isActive} = true`),
     index("idx_user_devices_org").on(table.orgId),
-    uniqueIndex("idx_user_devices_token").on(table.token),
-  ]
+  ],
 );
 
 export const notifications = pgTable(
@@ -61,9 +62,12 @@ export const notifications = pgTable(
   },
   (table) => [
     index("idx_notifications_user_read").on(table.userId, table.isRead),
+    index("idx_notifications_user_unread")
+      .on(table.userId, table.createdAt)
+      .where(sql`${table.isRead} = false`),
     index("idx_notifications_user_created").on(table.userId, table.createdAt),
     index("idx_notifications_org_cat").on(table.orgId, table.category),
-  ]
+  ],
 );
 
 export const userDevicesRelations = relations(userDevices, ({ one }) => ({

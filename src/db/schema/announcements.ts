@@ -48,6 +48,7 @@ export const announcementReads = pgTable(
   },
   (table) => [
     uniqueIndex("idx_announcement_reads_user_announcement").on(table.userId, table.announcementId),
+    index("idx_announcement_reads_announcement").on(table.announcementId),
   ]
 );
 

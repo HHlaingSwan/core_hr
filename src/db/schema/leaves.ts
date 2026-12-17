@@ -10,7 +10,7 @@ import {
   index,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 import { users } from "./users.js";
 import { organizations } from "./organizations.js";
 import { officeLocations } from "./attendance.js";
@@ -29,6 +29,7 @@ export const publicHolidays = pgTable(
   },
   (table) => [
     index("idx_holidays_org_date").on(table.orgId, table.date),
+    index("idx_holidays_branch").on(table.branchId),
   ]
 );
 
@@ -109,6 +110,7 @@ export const leaveRequests = pgTable(
     index("idx_leave_approver_status").on(table.approverId, table.status),
     index("idx_leave_user_applied").on(table.userId, table.appliedOn),
     index("idx_leave_org_status").on(table.orgId, table.status),
+    index("idx_leave_org_pending").on(table.orgId, table.appliedOn).where(sql`${table.status} IN ('pending_manager', 'pending_hr')`),
   ]
 );
 
@@ -129,6 +131,8 @@ export const leaveAuditLogs = pgTable(
   },
   (table) => [
     index("idx_leave_audit_request").on(table.requestId),
+    index("idx_leave_audit_org").on(table.orgId),
+    index("idx_leave_audit_actor").on(table.actorId),
   ]
 );
 

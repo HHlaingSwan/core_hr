@@ -37,6 +37,7 @@ export const payRuns = pgTable(
   },
   (table) => [
     uniqueIndex("idx_payruns_org_year_month").on(table.orgId, table.year, table.month),
+    index("idx_payruns_approved_by").on(table.approvedBy),
   ]
 );
 
@@ -79,7 +80,9 @@ export const payslips = pgTable(
   },
   (table) => [
     index("idx_payslips_user_year_month").on(table.userId, table.year, table.month),
+    index("idx_payslips_user_paydate").on(table.userId, table.payDate),
     index("idx_payslips_org_date").on(table.orgId, table.payDate),
+    index("idx_payslips_pay_run").on(table.payRunId),
   ]
 );
 
@@ -120,6 +123,7 @@ export const employeeLoans = pgTable(
   },
   (table) => [
     index("idx_employee_loans_user").on(table.userId),
+    index("idx_employee_loans_org").on(table.orgId),
   ]
 );
 

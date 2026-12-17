@@ -15,6 +15,7 @@ import {
   getUserEffectivePermissions,
   hasAnyEffectivePermission,
   hasRoleOrPermission,
+  invalidateUserPermissionsCache,
 } from "../../middleware/auth.js";
 
 function defaultDesignationForRole(role?: string): string {
@@ -1168,6 +1169,9 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         }
       }
 
+      if (row && hasRoleUpdate) {
+        await invalidateUserPermissionsCache(id);
+      }
       if (row && body.name && body.name !== existing.name && row.orgId) {
         await tx
           .update(users)

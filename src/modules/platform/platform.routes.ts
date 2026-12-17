@@ -1,7 +1,7 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
-import { and, asc, eq, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { organizations } from "../../db/schema/organizations.js";
 import { users, departments, refreshTokens } from "../../db/schema/users.js";
@@ -331,8 +331,9 @@ export const platformRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
     // If suspending, invalidate all refresh tokens of users in this organization
     if (status === "suspended") {
       const orgUsers = await db.select({ id: users.id }).from(users).where(eq(users.orgId, id));
-      for (const u of orgUsers) {
-        await db.delete(refreshTokens).where(eq(refreshTokens.userId, u.id));
+      const orgUserIds = orgUsers.map((u) => u.id);
+      if (orgUserIds.length > 0) {
+        await db.delete(refreshTokens).where(inArray(refreshTokens.userId, orgUserIds));
       }
     }
 

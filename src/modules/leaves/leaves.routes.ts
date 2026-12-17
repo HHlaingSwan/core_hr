@@ -780,45 +780,30 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
         return reply.status(400).send({ message: "policies array is required" });
       }
 
-      const updated = await db.transaction(async (tx) => {
-        const results = [];
-        for (const item of items) {
-          const [existing] = await tx
-            .select()
-            .from(leavePolicies)
-            .where(and(eq(leavePolicies.orgId, orgId), eq(leavePolicies.leaveType, item.leaveType)))
-            .limit(1);
+      const values = items.map((item) => ({
+        orgId,
+        leaveType: item.leaveType,
+        annualEntitlement: Number(item.annualEntitlement || 0).toFixed(2),
+        allowHalfDay: Boolean(item.allowHalfDay),
+        medicalCertThresholdDays: Math.max(0, Number(item.medicalCertThresholdDays) || 0),
+        isActive: item.isActive ?? true,
+        updatedAt: new Date(),
+      }));
 
-          if (existing) {
-            const [row] = await tx
-              .update(leavePolicies)
-              .set({
-                annualEntitlement: Number(item.annualEntitlement || 0).toFixed(2),
-                allowHalfDay: Boolean(item.allowHalfDay),
-                medicalCertThresholdDays: Math.max(0, Number(item.medicalCertThresholdDays) || 0),
-                isActive: item.isActive ?? true,
-                updatedAt: new Date(),
-              })
-              .where(eq(leavePolicies.id, existing.id))
-              .returning();
-            results.push(row);
-          } else {
-            const [row] = await tx
-              .insert(leavePolicies)
-              .values({
-                orgId,
-                leaveType: item.leaveType,
-                annualEntitlement: Number(item.annualEntitlement || 0).toFixed(2),
-                allowHalfDay: Boolean(item.allowHalfDay),
-                medicalCertThresholdDays: Math.max(0, Number(item.medicalCertThresholdDays) || 0),
-                isActive: item.isActive ?? true,
-              })
-              .returning();
-            results.push(row);
-          }
-        }
-        return results;
-      });
+      const updated = await db
+        .insert(leavePolicies)
+        .values(values)
+        .onConflictDoUpdate({
+          target: [leavePolicies.orgId, leavePolicies.leaveType],
+          set: {
+            annualEntitlement: sql`excluded.annual_entitlement`,
+            allowHalfDay: sql`excluded.allow_half_day`,
+            medicalCertThresholdDays: sql`excluded.medical_cert_threshold_days`,
+            isActive: sql`excluded.is_active`,
+            updatedAt: sql`excluded.updated_at`,
+          },
+        })
+        .returning();
 
       return reply.send({
         message: "Leave policies updated",

@@ -3,6 +3,17 @@ import { eq, inArray } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { users } from "../db/schema/users.js";
 import { roles as rolesTable, rolePermissions, userRoles } from "../db/schema/permissions.js";
+import { cacheService } from "../services/cache.service.js";
+
+const USER_PERMS_CACHE_TTL_SECONDS = 300;
+
+export async function invalidateUserPermissionsCache(userId?: string): Promise<void> {
+  if (userId) {
+    await cacheService.del(`omni:auth:perms:${userId}`);
+  } else {
+    await cacheService.invalidatePattern("omni:auth:perms:*");
+  }
+}
 
 export interface JwtPayload {
   userId: string;
@@ -45,9 +56,10 @@ export interface EffectivePermissionsResult {
  * Resolves a user's combined permissions strictly from their assigned roles
  * in `user_roles` -> `role_permissions` (with fallback to legacy `users.roleId` if unmigrated).
  */
-export async function getUserEffectivePermissions(
-  userId: string
-): Promise<EffectivePermissionsResult> {
+export async function getUserEffectivePermissions(userId: string): Promise<EffectivePermissionsResult> {
+  const cacheKey = `omni:auth:perms:${userId}`;
+  const cached = await cacheService.get<EffectivePermissionsResult>(cacheKey);
+  if (cached) return cached;
   const [user] = await db
     .select({
       role: users.role,
@@ -111,7 +123,7 @@ export async function getUserEffectivePermissions(
   // Multi-role or custom-role users strictly follow their assigned role permissions
   const hasExplicitPolicy = isCustomRole || roleIds.length > 1;
 
-  return {
+  const result: EffectivePermissionsResult = {
     role: user.role,
     roleId: roleIds[0] ?? user.roleId ?? null,
     roleIds,
@@ -120,6 +132,8 @@ export async function getUserEffectivePermissions(
     hasExplicitPolicy,
     permissions: Array.from(permSet),
   };
+  await cacheService.set(cacheKey, result, USER_PERMS_CACHE_TTL_SECONDS);
+  return result;
 }
 
 function matchesBaseRole(userRole: string, allowedRoles: string[]): boolean {
@@ -214,8 +228,6 @@ export function authorize(roles: string[]) {
         message: "You do not have permission to access this resource",
       });
     }
-  };
-}
 
 /**
  * Strict Granular Permission Guard:
@@ -223,6 +235,9 @@ export function authorize(roles: string[]) {
  * 1. User is Organization Administrator (isOrgAdmin: true or role: 'org_admin')
  * 2. User's assigned role includes the required permission code
  */
+  };
+}
+
 export function authorizePermission(permissionCodes: string | string[]) {
   const required = Array.isArray(permissionCodes) ? permissionCodes : [permissionCodes];
   return async (request: FastifyRequest, reply: FastifyReply) => {
