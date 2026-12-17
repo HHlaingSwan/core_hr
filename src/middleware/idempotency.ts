@@ -1,12 +1,25 @@
 import { FastifyRequest, FastifyReply } from "fastify";
 import { eq, and } from "drizzle-orm";
 import { db } from "../db/index.js";
+import { redis, isRedisAvailable } from "../db/redis.js";
 import { idempotencyRecords } from "../db/schema/idempotency.js";
+
+const IDEMPOTENCY_TTL_SECONDS = 86400; // 24 hours
+
+interface CachedIdempotencyRecord {
+  statusCode: number;
+  responseBody: string;
+}
+
+function buildRedisKey(userId: string | null, key: string): string {
+  return `omni:idempotency:${userId ?? "anon"}:${key}`;
+}
 
 /**
  * Enterprise Idempotency Middleware
  * Ensures mutating HTTP calls (POST, PUT, PATCH, DELETE) with an Idempotency-Key
  * are executed at-most-once. Repeated calls return the exact cached response.
+ * Uses Redis-first storage with automatic 24h TTL and graceful PostgreSQL fallback.
  */
 export async function idempotencyPreHandler(request: FastifyRequest, reply: FastifyReply) {
   const method = request.method.toUpperCase();
@@ -26,6 +39,24 @@ export async function idempotencyPreHandler(request: FastifyRequest, reply: Fast
   if (!key) return;
 
   const userId = request.user?.userId || null;
+  const redisKey = buildRedisKey(userId, key);
+
+  if (isRedisAvailable()) {
+    try {
+      const cachedRaw = await redis.get(redisKey);
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw) as CachedIdempotencyRecord;
+        if (typeof cached?.statusCode === "number" && typeof cached?.responseBody === "string") {
+          reply.header("x-idempotency-hit", "true");
+          reply.header("content-type", "application/json");
+          return reply.status(cached.statusCode).send(cached.responseBody);
+        }
+      }
+      return;
+    } catch (err) {
+      request.log.error(err, "Error checking Redis idempotency record, falling back to Postgres");
+    }
+  }
 
   try {
     const conditions = [eq(idempotencyRecords.key, key)];
@@ -86,9 +117,31 @@ export async function saveIdempotencyRecord(
     return payload;
   }
 
+  let bodyStr: string;
   try {
-    const bodyStr = typeof payload === "string" ? payload : JSON.stringify(payload);
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24hr TTL
+    bodyStr = typeof payload === "string" ? payload : (JSON.stringify(payload) ?? "");
+  } catch (err) {
+    request.log.error(err, "Error serializing idempotency response payload");
+    return payload;
+  }
+
+  const redisKey = buildRedisKey(userId, key);
+
+  if (isRedisAvailable()) {
+    try {
+      const record: CachedIdempotencyRecord = {
+        statusCode,
+        responseBody: bodyStr,
+      };
+      await redis.setex(redisKey, IDEMPOTENCY_TTL_SECONDS, JSON.stringify(record));
+      return payload;
+    } catch (err) {
+      request.log.error(err, "Error persisting Redis idempotency record, falling back to Postgres");
+    }
+  }
+
+  try {
+    const expiresAt = new Date(Date.now() + IDEMPOTENCY_TTL_SECONDS * 1000); // 24hr TTL
 
     await db
       .insert(idempotencyRecords)

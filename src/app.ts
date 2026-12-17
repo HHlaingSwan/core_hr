@@ -2,7 +2,12 @@ import Fastify from "fastify";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import jwt from "@fastify/jwt";
+import rateLimit from "@fastify/rate-limit";
+import { ZodError } from "zod";
 import { config } from "./config/index.js";
+import { client } from "./db/index.js";
+import { redis, isRedisAvailable } from "./db/redis.js";
+import { AppError } from "./utils/errors.js";
 
 import { authRoutes } from "./modules/auth/auth.routes.js";
 import { employeesRoutes } from "./modules/employees/employees.routes.js";
@@ -18,6 +23,10 @@ import { departmentsRoutes } from "./modules/departments/departments.routes.js";
 import { homeRoutes } from "./modules/home/home.routes.js";
 import { idempotencyPreHandler, saveIdempotencyRecord } from "./middleware/idempotency.js";
 
+function isAuthRoute(url: string): boolean {
+  const path = url.split("?")[0];
+  return path === "/api/auth" || path.startsWith("/api/auth/");
+}
 
 export function buildApp() {
   const app = Fastify({
@@ -27,9 +36,31 @@ export function buildApp() {
     },
   });
 
-  // CORS - allow all for development (Expo Go, mobile emulator, web dashboard)
+  const isProduction = config.nodeEnv === "production";
+
+  if (isProduction && config.corsOrigins.length === 0) {
+    app.log.warn(
+      "CORS_ORIGINS is empty in production; falling back to permissive origin reflection. Set CORS_ORIGINS to restrict browser origins."
+    );
+  }
+
+  // CORS - tightened in production, open in development/test
   app.register(cors, {
-    origin: true,
+    origin: isProduction
+      ? (origin, callback) => {
+          // Allow requests without an Origin header (mobile apps, curl, healthchecks)
+          if (!origin) {
+            callback(null, true);
+            return;
+          }
+          // Safe fallback when CORS_ORIGINS is not configured in production
+          if (config.corsOrigins.length === 0) {
+            callback(null, true);
+            return;
+          }
+          callback(null, config.corsOrigins.includes(origin));
+        }
+      : true,
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   });
@@ -37,6 +68,20 @@ export function buildApp() {
   // Security Headers
   app.register(helmet, {
     contentSecurityPolicy: false,
+  });
+
+  // Rate Limiting (global 150 req/min; stricter 10 req/min on /api/auth)
+  app.register(rateLimit, {
+    global: true,
+    max: (req) => (isAuthRoute(req.url) ? 10 : 150),
+    timeWindow: "1 minute",
+    keyGenerator: (req) => {
+      const bucket = isAuthRoute(req.url) ? "auth" : "global";
+      return `${bucket}:${req.ip}`;
+    },
+    allowList: (req) => req.url.split("?")[0] === "/health",
+    skipOnError: true,
+    ...(isRedisAvailable() ? { redis } : {}),
   });
 
   // JWT Plugin
@@ -48,9 +93,32 @@ export function buildApp() {
   app.addHook("preHandler", idempotencyPreHandler);
   app.addHook("onSend", saveIdempotencyRecord);
 
-  // Healthcheck endpoint
-  app.get("/health", async () => {
-    return { status: "ok", timestamp: new Date().toISOString() };
+  // Healthcheck endpoint with live PostgreSQL & Redis status
+  app.get("/health", async (_request, reply) => {
+    let dbStatus: "up" | "down" = "down";
+    try {
+      await client`SELECT 1`;
+      dbStatus = "up";
+    } catch {
+      dbStatus = "down";
+    }
+
+    const redisStatus: "up" | "down" = isRedisAvailable() ? "up" : "down";
+    const status: "ok" | "degraded" =
+      dbStatus === "up" && redisStatus === "up" ? "ok" : "degraded";
+
+    const payload = {
+      status,
+      db: dbStatus,
+      redis: redisStatus,
+      timestamp: new Date().toISOString(),
+    };
+
+    if (dbStatus === "down") {
+      return reply.status(503).send(payload);
+    }
+
+    return reply.status(200).send(payload);
   });
 
   // Register Feature Route Modules under /api
@@ -67,51 +135,89 @@ export function buildApp() {
   app.register(departmentsRoutes, { prefix: "/api/departments" });
   app.register(homeRoutes, { prefix: "/api/home" });
 
-
-  // Centralized Error Handler: Unmask real PostgreSQL & validation errors
-  app.setErrorHandler((error: any, request, reply) => {
+  // Centralized Error Handler
+  app.setErrorHandler((error: unknown, request, reply) => {
     request.log.error(error);
 
-    const anyErr = error || {};
-    const dbErr = anyErr.cause || anyErr;
+    if (error instanceof AppError) {
+      return reply.status(error.statusCode).send({
+        statusCode: error.statusCode,
+        code: error.code,
+        error: error.name,
+        message: error.message,
+        ...(error.details !== undefined ? { details: error.details } : {}),
+      });
+    }
+
+    if (error instanceof ZodError) {
+      const issues = error.issues.map((issue) => ({
+        path: issue.path.join("."),
+        message: issue.message,
+        code: issue.code,
+      }));
+      return reply.status(400).send({
+        statusCode: 400,
+        code: "VALIDATION_ERROR",
+        error: "ValidationError",
+        message: "Request validation failed.",
+        details: issues,
+      });
+    }
+
+    const anyErr = (error ?? {}) as Record<string, any>;
+    const dbErr = (anyErr.cause ?? anyErr) as Record<string, any>;
     const pgCode = dbErr.code || anyErr.code;
-    let statusCode = anyErr.statusCode || 500;
-    let message = anyErr.message || "An unexpected error occurred.";
-    let details: string | undefined = dbErr.detail || anyErr.detail;
+    let statusCode: number = typeof anyErr.statusCode === "number" ? anyErr.statusCode : 500;
+    let message: string = anyErr.message || "An unexpected error occurred.";
+    let details: unknown = isProduction ? undefined : dbErr.detail || anyErr.detail;
 
     // PostgreSQL & Drizzle specific error extraction
     if (pgCode === "23505") {
       statusCode = 409;
-      message = details
-        ? `Database Unique Constraint Violation: ${details}`
-        : "A record with this unique identifier or email already exists in the database.";
+      message =
+        !isProduction && details
+          ? `Database Unique Constraint Violation: ${details}`
+          : "A record with this unique identifier or email already exists in the database.";
     } else if (pgCode === "23503") {
       statusCode = 400;
-      message = details
-        ? `Database Foreign Key Violation: ${details}`
-        : "Referenced relationship or parent record does not exist.";
+      message =
+        !isProduction && details
+          ? `Database Foreign Key Violation: ${details}`
+          : "Referenced relationship or parent record does not exist.";
     } else if (pgCode === "23502") {
       statusCode = 400;
       const col = dbErr.column || anyErr.column || "required column";
-      message = `Database Required Field Missing: '${col}' cannot be null.`;
-    } else if (pgCode === "ECONNREFUSED" || anyErr.message?.includes("connect ECONNREFUSED")) {
+      message = isProduction
+        ? "A required field is missing."
+        : `Database Required Field Missing: '${col}' cannot be null.`;
+    } else if (
+      pgCode === "ECONNREFUSED" ||
+      (typeof anyErr.message === "string" && anyErr.message.includes("connect ECONNREFUSED"))
+    ) {
       statusCode = 503;
-      message = "Database connection error: Unable to reach PostgreSQL server.";
+      message = isProduction
+        ? "Service temporarily unavailable."
+        : "Database connection error: Unable to reach PostgreSQL server.";
     } else if (anyErr.validation) {
       statusCode = 400;
       message = anyErr.message || "Invalid request payload format.";
-    } else if (statusCode === 500) {
-      // Ensure real error message is surfaced instead of Fastify's generic "Internal Server Error"
-      if (details) {
+    } else if (statusCode >= 500) {
+      if (isProduction) {
+        message = "Internal Server Error";
+        details = undefined;
+      } else if (details) {
         message = `${message} (${details})`;
       }
     }
 
     return reply.status(statusCode).send({
       statusCode,
-      error: anyErr.name || (statusCode >= 500 ? "Internal Server Error" : "Bad Request"),
+      error:
+        statusCode >= 500
+          ? "Internal Server Error"
+          : anyErr.name || "Bad Request",
       message,
-      details,
+      ...(details !== undefined ? { details } : {}),
     });
   });
 

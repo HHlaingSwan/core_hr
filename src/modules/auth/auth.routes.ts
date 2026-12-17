@@ -1,4 +1,4 @@
-import { FastifyInstance, FastifyPluginAsync } from "fastify";
+import { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { and, eq } from "drizzle-orm";
@@ -6,11 +6,18 @@ import { db } from "../../db/index.js";
 import { users, refreshTokens, departments } from "../../db/schema/users.js";
 import { organizations } from "../../db/schema/organizations.js";
 import { officeLocations } from "../../db/schema/attendance.js";
-import { validateAvatarUrl } from "../../utils/avatar.js";
 import {
   authenticate,
   getUserEffectivePermissions,
 } from "../../middleware/auth.js";
+import {
+  changePasswordSchema,
+  formatAuthValidationError,
+  loginSchema,
+  refreshTokenSchema,
+  registerSchema,
+  updateProfileSchema,
+} from "./auth.schema.js";
 
 // SHA-256 token hashing helper to protect refresh tokens at rest
 function hashToken(token: string): string {
@@ -30,22 +37,12 @@ function formatUserRole(role: string, isOrgAdmin: boolean): string {
 
 export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   // 1. Organization Registration (Web Portal Only)
-  app.post<{
-    Body: {
-      orgName: string;
-      orgCode: string;
-      adminName: string;
-      adminEmail: string;
-      adminPassword: string;
-      taxId?: string;
-      phone?: string;
-      address?: string;
-      officeName?: string;
-      officeLat?: string;
-      officeLng?: string;
-      officeRadius?: number;
-    };
-  }>("/register-org", async (request, reply) => {
+  app.post("/register-org", async (request, reply) => {
+    const parsed = registerSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send(formatAuthValidationError(parsed.error));
+    }
+
     const {
       orgName,
       orgCode,
@@ -59,14 +56,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       officeLat,
       officeLng,
       officeRadius,
-    } = request.body || {};
-
-    if (!orgName || !orgCode || !adminName || !adminEmail || !adminPassword) {
-      return reply.status(400).send({
-        message:
-          "orgName, orgCode, adminName, adminEmail, and adminPassword are required",
-      });
-    }
+    } = parsed.data;
 
     // Check unique email and org code
     const [existingUser] = await db
@@ -175,11 +165,11 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         const newAccessToken = app.jwt.sign(payload, { expiresIn: "1h" });
         const newRefreshToken = app.jwt.sign(
           { ...payload, jti: crypto.randomUUID() },
-          { expiresIn: "7d" },
+          { expiresIn: "14d" },
         );
 
         const expiresAt = new Date();
-        expiresAt.setDate(expiresAt.getDate() + 7);
+        expiresAt.setDate(expiresAt.getDate() + 14);
 
         // Store hashed refresh token
         await tx.insert(refreshTokens).values({
@@ -222,17 +212,13 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   });
 
   // 2. Login (Mobile ESS & Web Dashboard)
-  app.post<{
-    Body: { email: string; password?: string; client?: "web" | "mobile" };
-  }>("/login", async (request, reply) => {
-    const { email, password, client } = request.body || {};
+  app.post("/login", async (request, reply) => {
+    const parsed = loginSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send(formatAuthValidationError(parsed.error));
+    }
 
-    if (!email) {
-      return reply.status(400).send({ message: "Email is required" });
-    }
-    if (client && client !== "web" && client !== "mobile") {
-      return reply.status(400).send({ message: "Invalid client platform" });
-    }
+    const { email, password } = parsed.data;
 
     const [account] = await db
       .select({ user: users, branchName: officeLocations.name })
@@ -287,12 +273,12 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
     const accessToken = app.jwt.sign(payload, { expiresIn: "1h" });
     const refreshToken = app.jwt.sign(
       { ...payload, jti: crypto.randomUUID() },
-      { expiresIn: "7d" },
+      { expiresIn: "14d" },
     );
 
     // Store hashed refresh token in DB
     const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 7);
+    expiresAt.setDate(expiresAt.getDate() + 14);
 
     await db.insert(refreshTokens).values({
       userId: user.id,
@@ -400,20 +386,14 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   });
 
   // 3b. Self-Service Profile Update (Phone, Current Address, Profile Photo only)
-  app.patch<{
-    Body: {
-      phone?: string;
-      currentAddress?: string;
-      avatarUrl?: string;
-    };
-  }>("/me", { preHandler: [authenticate] }, async (request, reply) => {
+  app.patch("/me", { preHandler: [authenticate] }, async (request, reply) => {
     const userId = request.user.userId;
-    const { phone, currentAddress, avatarUrl } = request.body || {};
-
-    const avatarError = validateAvatarUrl(avatarUrl);
-    if (avatarError) {
-      return reply.status(400).send({ message: avatarError });
+    const parsed = updateProfileSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send(formatAuthValidationError(parsed.error));
     }
+
+    const { phone, currentAddress, avatarUrl } = parsed.data;
 
     const updatePayload: Record<string, any> = { updatedAt: new Date() };
     if (phone !== undefined) updatePayload.phone = phone.trim() || null;
@@ -447,20 +427,17 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   });
 
   // 4. Change password
-  app.post<{
-    Body: { newPassword: string };
-  }>(
+  app.post(
     "/change-password",
     { preHandler: [authenticate] },
     async (request, reply) => {
       const userId = request.user.userId;
-      const { newPassword } = request.body || {};
-
-      if (!newPassword || newPassword.length < 8) {
-        return reply
-          .status(400)
-          .send({ message: "Password must be at least 8 characters" });
+      const parsed = changePasswordSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.status(400).send(formatAuthValidationError(parsed.error));
       }
+
+      const { newPassword } = parsed.data;
 
       const passwordHash = await bcrypt.hash(newPassword, 10);
       const [updated] = await db
@@ -483,12 +460,13 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   );
 
   // 5. Refresh token (supports both /refresh-token and /refresh)
-  const handleRefreshToken = async (request: any, reply: any) => {
-    const { refreshToken } = request.body || {};
-
-    if (!refreshToken) {
-      return reply.status(400).send({ message: "Refresh token is required" });
+  const handleRefreshToken = async (request: FastifyRequest, reply: FastifyReply) => {
+    const parsed = refreshTokenSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send(formatAuthValidationError(parsed.error));
     }
+
+    const { refreshToken } = parsed.data;
 
     try {
       const decoded = app.jwt.verify<{
@@ -507,7 +485,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         .where(eq(refreshTokens.tokenHash, hashToken(refreshToken)))
         .limit(1);
 
-      if (!storedToken || storedToken.isRevoked) {
+      if (!storedToken || storedToken.isRevoked || storedToken.expiresAt < new Date()) {
         return reply
           .status(401)
           .send({ message: "Invalid or revoked refresh token" });
@@ -526,13 +504,19 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       const newAccessToken = app.jwt.sign(payload, { expiresIn: "1h" });
       const newRefreshToken = app.jwt.sign(
         { ...payload, jti: crypto.randomUUID() },
-        { expiresIn: "7d" },
+        { expiresIn: "14d" },
       );
 
-      // Rotate hashed token in DB
+      // Rotate hashed token and extend sliding 14-day expiry in DB
+      const nextExpiresAt = new Date();
+      nextExpiresAt.setDate(nextExpiresAt.getDate() + 14);
+
       await db
         .update(refreshTokens)
-        .set({ tokenHash: hashToken(newRefreshToken) })
+        .set({
+          tokenHash: hashToken(newRefreshToken),
+          expiresAt: nextExpiresAt,
+        })
         .where(eq(refreshTokens.id, storedToken.id));
 
       return reply.send({

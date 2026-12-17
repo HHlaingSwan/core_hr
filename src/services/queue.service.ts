@@ -99,11 +99,23 @@ export class QueueService {
    * Closes queue and worker gracefully during shutdown.
    */
   async close(): Promise<void> {
-    try {
-      if (notificationWorker) await notificationWorker.close();
-      if (notificationQueue) await notificationQueue.close();
-    } catch {
-      // Ignore cleanup errors
+    if (notificationWorker) {
+      try {
+        await notificationWorker.close();
+      } catch {
+        // Ignore worker cleanup errors during shutdown
+      } finally {
+        notificationWorker = null;
+      }
+    }
+    if (notificationQueue) {
+      try {
+        await notificationQueue.close();
+      } catch {
+        // Ignore queue cleanup errors during shutdown
+      } finally {
+        notificationQueue = null;
+      }
     }
   }
 }

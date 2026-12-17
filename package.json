@@ -28,6 +28,7 @@
     "@fastify/cors": "^10.0.2",
     "@fastify/helmet": "^13.0.1",
     "@fastify/jwt": "^9.0.4",
+    "@fastify/rate-limit": "^11.3.0",
     "bcryptjs": "^3.0.2",
     "bullmq": "^6.7.9",
     "dotenv": "^16.4.7",
