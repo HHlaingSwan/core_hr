@@ -1347,6 +1347,8 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         await tx.delete(roles).where(eq(roles.id, id));
       });
 
+      await invalidateUserPermissionsCache();
+
       return reply.send({
         message: "Role deleted successfully",
         roleId: id,

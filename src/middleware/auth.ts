@@ -121,7 +121,9 @@ export async function getUserEffectivePermissions(userId: string): Promise<Effec
   }
 
   // Multi-role or custom-role users strictly follow their assigned role permissions
-  const hasExplicitPolicy = isCustomRole || roleIds.length > 1;
+  // Enforce explicit role_permissions whenever the user holds a custom role,
+  // multiple roles, or any persisted role_permissions rows.
+  const hasExplicitPolicy = isCustomRole || roleIds.length > 1 || permSet.size > 0;
 
   const result: EffectivePermissionsResult = {
     role: user.role,
