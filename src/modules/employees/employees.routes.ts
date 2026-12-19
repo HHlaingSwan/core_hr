@@ -341,6 +341,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         branchId: users.branchId,
         branchName: officeLocations.name,
         designation: users.designation,
+        orgRank: users.orgRank,
         managerId: users.managerId,
         managerName: users.managerName,
         employmentType: users.employmentType,
@@ -496,12 +497,13 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
 
     const sanitizedList = employeeList.map((emp) => {
       const empRoles = userRolesMap.get(emp.id) || [];
-      const computedRankLevel =
+      const computedRoleRank =
         empRoles.length > 0
           ? Math.min(...empRoles.map((r) => r.rankLevel))
           : emp.roleId
             ? legacyRankById.get(emp.roleId) ?? null
             : null;
+      const computedRankLevel = emp.orgRank ?? computedRoleRank;
 
       if (isDirectoryScope) {
         return {
@@ -513,6 +515,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           avatarUrl: emp.avatarUrl,
           role: emp.role,
           isOrgAdmin: emp.isOrgAdmin,
+          orgRank: emp.orgRank ?? null,
           rankLevel: computedRankLevel,
           departmentId: emp.departmentId,
           departmentName: emp.departmentName,
@@ -538,9 +541,10 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
 
       const enriched = {
         ...emp,
+        orgRank: emp.orgRank ?? null,
         roleId: empRoleIds[0] ?? null,
         roleIds: empRoleIds,
-        roles: empRoles,
+        roles: empRoles.map(({ id, name }) => ({ id, name })),
         rankLevel: computedRankLevel,
         permissions: empPerms,
       };
@@ -694,7 +698,6 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         managerId: safeMgrId,
         managerName: safeMgrId ? m.managerName : null,
         orgRank: m.orgRank ?? null,
-        roleRank,
         roleName,
         rankLevel: effectiveRank,
         permissions,
