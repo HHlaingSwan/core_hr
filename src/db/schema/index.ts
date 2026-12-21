@@ -9,4 +9,5 @@ export * from "./lifecycle.js";
 export * from "./idempotency.js";
 export * from "./permissions.js";
 export * from "./notifications.js";
+export * from "./activity-logs.js";
 

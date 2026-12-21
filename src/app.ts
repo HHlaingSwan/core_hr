@@ -21,7 +21,13 @@ import { rolesRoutes } from "./modules/roles/roles.routes.js";
 import { notificationsRoutes } from "./modules/notifications/notifications.routes.js";
 import { departmentsRoutes } from "./modules/departments/departments.routes.js";
 import { homeRoutes } from "./modules/home/home.routes.js";
+import { activityLogsRoutes } from "./modules/activity-logs/activity-logs.routes.js";
 import { idempotencyPreHandler, saveIdempotencyRecord } from "./middleware/idempotency.js";
+import {
+  classifyActivitySensitivity,
+  extractModuleFromPath,
+  recordActivityLogs,
+} from "./services/activity-log.service.js";
 
 function isAuthRoute(url: string): boolean {
   const path = url.split("?")[0];
@@ -93,6 +99,67 @@ export function buildApp() {
   app.addHook("preHandler", idempotencyPreHandler);
   app.addHook("onSend", saveIdempotencyRecord);
 
+  // Unified Activity & Sensitive Function Logger (DB + daily YYYY/Mon/DD log files)
+  app.addHook("onResponse", (request, reply, done) => {
+    const method = request.method.toUpperCase();
+    const cleanPath = request.url.split("?")[0];
+
+    // Skip CORS preflight, healthchecks, and recursive activity-log endpoints
+    if (
+      method === "OPTIONS" ||
+      cleanPath === "/health" ||
+      cleanPath.startsWith("/api/activity-logs")
+    ) {
+      done();
+      return;
+    }
+
+    const isMutation =
+      method === "POST" ||
+      method === "PUT" ||
+      method === "PATCH" ||
+      method === "DELETE";
+
+    const moduleName = extractModuleFromPath(cleanPath);
+    const sensitivity = classifyActivitySensitivity({
+      action: `${method} ${cleanPath}`,
+      module: moduleName,
+      pagePath: cleanPath,
+    });
+
+    // Log all mutations + all sensitive GET reads (skip noisy background polling GETs)
+    const shouldLog =
+      isMutation || (method === "GET" && sensitivity === "sensitive");
+
+    if (shouldLog) {
+      const actor = (request as { user?: { userId?: string; email?: string; role?: string; orgId?: string } }).user;
+      const routePattern = request.routeOptions?.url || cleanPath;
+      const userAgent =
+        typeof request.headers["user-agent"] === "string"
+          ? request.headers["user-agent"]
+          : null;
+
+      void recordActivityLogs({
+        orgId: actor?.orgId ?? null,
+        actorId: actor?.userId ?? null,
+        actorEmail: actor?.email ?? null,
+        actorRole: actor?.role ?? null,
+        source: "api_call",
+        sensitivity,
+        module: moduleName,
+        action: `${method} ${routePattern}`,
+        pagePath: cleanPath,
+        httpMethod: method,
+        statusCode: reply.statusCode,
+        durationMs: Math.round(reply.elapsedTime),
+        ipAddress: request.ip || null,
+        userAgent,
+      });
+    }
+
+    done();
+  });
+
   // Healthcheck endpoint with live PostgreSQL & Redis status
   app.get("/health", async (_request, reply) => {
     let dbStatus: "up" | "down" = "down";
@@ -134,6 +201,7 @@ export function buildApp() {
   app.register(notificationsRoutes, { prefix: "/api/notifications" });
   app.register(departmentsRoutes, { prefix: "/api/departments" });
   app.register(homeRoutes, { prefix: "/api/home" });
+  app.register(activityLogsRoutes, { prefix: "/api/activity-logs" });
 
   // Centralized Error Handler
   app.setErrorHandler((error: unknown, request, reply) => {
