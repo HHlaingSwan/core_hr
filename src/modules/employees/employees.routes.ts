@@ -6,7 +6,10 @@ import { db } from "../../db/index.js";
 import { users, departments, refreshTokens } from "../../db/schema/users.js";
 import { roles, rolePermissions, userRoles } from "../../db/schema/permissions.js";
 import { officeLocations, shifts, shiftAssignments, attendanceRecords } from "../../db/schema/attendance.js";
-import { leaveBalances, leavePolicies, leaveRequests } from "../../db/schema/leaves.js";
+import { leaveBalances, leavePolicies, leaveRequests, leaveAuditLogs } from "../../db/schema/leaves.js";
+import { overtimeRecords } from "../../db/schema/claims.js";
+import { performanceReviews } from "../../db/schema/lifecycle.js";
+import { payRuns } from "../../db/schema/payroll.js";
 import { cacheService } from "../../services/cache.service.js";
 import { validateAvatarUrl } from "../../utils/avatar.js";
 import {
@@ -1021,7 +1024,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       active?: boolean;
       version?: number;
     };
-  }>("/:id", { preHandler: [authenticate, authorizeRoleOrPermission(["admin", "hr", "c_level"], ["employees:manage"])] }, async (request, reply) => {
+  }>("/:id", { preHandler: [authenticate, authorizeRoleOrPermission(["admin", "hr", "c_level"], ["employees:manage", "employees:suspend"])] }, async (request, reply) => {
     const { id } = request.params;
     const orgId = request.user.orgId;
     const body = request.body || {};
@@ -1242,6 +1245,103 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       },
     });
   });
+
+  // 3b. Permanently Delete Employee (Permission-Gated: employees:delete)
+  app.delete<{ Params: { id: string } }>(
+    "/:id",
+    {
+      preHandler: [
+        authenticate,
+        authorizeRoleOrPermission(["admin", "c_level"], ["employees:delete"]),
+      ],
+    },
+    async (request, reply) => {
+      const { id } = request.params;
+      const actorId = request.user.userId;
+      const actorOrgId = request.user.orgId;
+      const isSuperadmin = request.user.role === "superadmin";
+
+      if (id === actorId) {
+        return reply
+          .status(400)
+          .send({ message: "You cannot delete your own account." });
+      }
+
+      const [existing] = await db
+        .select()
+        .from(users)
+        .where(eq(users.id, id))
+        .limit(1);
+
+      if (!existing) {
+        return reply.status(404).send({ message: "Employee not found" });
+      }
+
+      if (!isSuperadmin && existing.orgId !== actorOrgId) {
+        return reply
+          .status(403)
+          .send({ message: "Cannot delete an employee from another organization." });
+      }
+
+      if (existing.isOrgAdmin || existing.role === "superadmin") {
+        return reply
+          .status(403)
+          .send({ message: "Organization admin accounts cannot be deleted." });
+      }
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(users)
+          .set({ managerId: null, managerName: null, updatedAt: new Date() })
+          .where(eq(users.managerId, id));
+
+        await tx
+          .update(attendanceRecords)
+          .set({ regularizedBy: null })
+          .where(eq(attendanceRecords.regularizedBy, id));
+        await tx
+          .update(overtimeRecords)
+          .set({ approvedBy: null })
+          .where(eq(overtimeRecords.approvedBy, id));
+        await tx
+          .update(leaveRequests)
+          .set({ approverId: null })
+          .where(eq(leaveRequests.approverId, id));
+        await tx
+          .update(leaveRequests)
+          .set({ hrVerifiedBy: null })
+          .where(eq(leaveRequests.hrVerifiedBy, id));
+        await tx
+          .update(leaveRequests)
+          .set({ hrOverrideById: null })
+          .where(eq(leaveRequests.hrOverrideById, id));
+        await tx
+          .update(leaveAuditLogs)
+          .set({ actorId: null })
+          .where(eq(leaveAuditLogs.actorId, id));
+        await tx
+          .update(performanceReviews)
+          .set({ reviewerId: null })
+          .where(eq(performanceReviews.reviewerId, id));
+        await tx
+          .update(payRuns)
+          .set({ approvedBy: null })
+          .where(eq(payRuns.approvedBy, id));
+
+        await tx.delete(users).where(eq(users.id, id));
+      });
+
+      await invalidateUserPermissionsCache(id);
+      if (existing.orgId) {
+        await cacheService.del(`org_chart:${existing.orgId}`);
+      }
+
+      return reply.send({
+        message: "Employee deleted successfully",
+        id,
+      });
+    }
+  );
 
   // 4. Bulk Import Employees (HR & Admin Only)
   app.post<{

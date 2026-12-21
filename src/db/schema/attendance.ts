@@ -28,6 +28,7 @@ export const officeLocations = pgTable(
     longitude: numeric("longitude", { precision: 10, scale: 7 }).notNull(),
     radiusMeters: integer("radius_meters").default(200).notNull(),
     address: text("address"),
+    allowedIps: text("allowed_ips").array().default([]).notNull(),
     isActive: boolean("is_active").default(true).notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },

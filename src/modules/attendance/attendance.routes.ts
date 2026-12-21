@@ -23,6 +23,11 @@ import {
 } from "../../middleware/auth.js";
 import { queueService } from "../../services/queue.service.js";
 import { config } from "../../config/index.js";
+import {
+  findMatchingBranchByIp,
+  normalizeIp,
+  sanitizeAllowedIps,
+} from "../../utils/ip-match.js";
 
 interface EffectiveShiftConfig {
   startTime: string;
@@ -189,6 +194,15 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     return reply.send(branches);
   });
 
+  // 1a. Detect Caller's Current IP (for Office Wi-Fi IP setup)
+  app.get("/my-ip", async (request, reply) => {
+    return reply.send({
+      ip: normalizeIp(request.ip),
+      wifiIpCheck: config.wifiIpCheck,
+      gpsCheck: config.gpsCheck,
+    });
+  });
+
   // 1b. Create Office Branch & Geofence (HR / Admin)
   app.post<{
     Body: {
@@ -198,6 +212,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       longitude: string | number;
       radiusMeters?: number;
       address?: string;
+      allowedIps?: string[];
     };
   }>(
     "/branches",
@@ -207,7 +222,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       if (!orgId) {
         return reply.status(400).send({ message: "Organization ID is required" });
       }
-      const { name, code, latitude, longitude, radiusMeters = 200, address } = request.body || {};
+      const { name, code, latitude, longitude, radiusMeters = 200, address, allowedIps } = request.body || {};
       if (!name?.trim() || latitude === undefined || longitude === undefined || !address?.trim()) {
         return reply.status(400).send({ message: "name, latitude, longitude, and address are required" });
       }
@@ -222,6 +237,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
           longitude: String(longitude),
           radiusMeters: Math.max(20, Math.min(5000, Number(radiusMeters) || 200)),
           address: address?.trim() || null,
+          allowedIps: sanitizeAllowedIps(allowedIps),
           isActive: true,
         })
         .returning();
@@ -240,6 +256,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       longitude?: string | number;
       radiusMeters?: number;
       address?: string;
+      allowedIps?: string[];
       isActive?: boolean;
     };
   }>(
@@ -272,6 +289,10 @@ export const attendanceRoutes: FastifyPluginAsync = async (
               ? Math.max(20, Math.min(5000, Number(body.radiusMeters) || 200))
               : existing.radiusMeters,
           address: body.address !== undefined ? body.address?.trim() || null : existing.address,
+          allowedIps:
+            body.allowedIps !== undefined
+              ? sanitizeAllowedIps(body.allowedIps)
+              : existing.allowedIps,
           isActive: typeof body.isActive === "boolean" ? body.isActive : existing.isActive,
         })
         .where(eq(officeLocations.id, id))
@@ -892,10 +913,54 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     const today = localNow.date;
     const timeStr = localNow.time;
 
+    const clientIp = normalizeIp(request.ip);
     let matchedBranch: typeof officeLocations.$inferSelect | null = null;
     let nearestBranch: typeof officeLocations.$inferSelect | null = null;
     let nearestDistance = Infinity;
     let isInGeofence = true;
+
+    if (config.wifiIpCheck) {
+      const branches = orgId
+        ? await db
+            .select()
+            .from(officeLocations)
+            .where(
+              and(
+                eq(officeLocations.orgId, orgId),
+                eq(officeLocations.isActive, true),
+              ),
+            )
+        : [];
+      const hasConfiguredIps = branches.some((b) => (b.allowedIps?.length ?? 0) > 0);
+      const ipMatchedBranch = await findMatchingBranchByIp(clientIp, branches);
+
+      if (!ipMatchedBranch) {
+        await db.insert(attendanceAuditLogs).values({
+          orgId: orgId || null,
+          actorId: userId,
+          targetUserId: userId,
+          action: "WIFI_IP_BLOCKED",
+          severity: "warning",
+          comment: `Check-in blocked outside allowed office Wi-Fi IP (${clientIp || "unknown"})`,
+          metadata: JSON.stringify({
+            punchType: "check_in",
+            clientIp,
+            deviceId: body.deviceId || null,
+          }),
+        });
+        return reply.status(403).send({
+          statusCode: 403,
+          error: "Forbidden",
+          clientIp,
+          message: hasConfiguredIps
+            ? `Office Wi-Fi required. Please connect to your office Wi-Fi to check in. (Detected IP: ${clientIp || "unknown"})`
+            : `Office Wi-Fi IP check is enabled, but no office Wi-Fi IP is configured yet. Ask HR/Admin to add your office IP (${clientIp || "unknown"}) in Office Locations.`,
+        });
+      }
+
+      matchedBranch = ipMatchedBranch;
+      isInGeofence = true;
+    }
 
     if (config.gpsCheck) {
       if (body.isMockLocation) {
@@ -1061,8 +1126,14 @@ export const attendanceRoutes: FastifyPluginAsync = async (
           longitude: body.longitude?.toString(),
           accuracy: body.accuracy?.toString(),
           deviceId: body.deviceId,
+          ipAddress: clientIp || null,
           locationName,
           branchId: matchedBranch?.id || nearestBranch?.id || null,
+          source: config.wifiIpCheck
+            ? "ip_office"
+            : config.gpsCheck
+              ? "mobile_geo"
+              : "manual",
           note,
           updatedAt: new Date(),
         })
@@ -1086,8 +1157,13 @@ export const attendanceRoutes: FastifyPluginAsync = async (
           longitude: body.longitude?.toString(),
           accuracy: body.accuracy?.toString(),
           deviceId: body.deviceId,
+          ipAddress: clientIp || null,
           locationName,
-          source: config.gpsCheck ? "mobile_geo" : "manual",
+          source: config.wifiIpCheck
+            ? "ip_office"
+            : config.gpsCheck
+              ? "mobile_geo"
+              : "manual",
           note,
         })
         .returning();
@@ -1136,10 +1212,54 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     const today = localNow.date;
     const timeStr = localNow.time;
 
+    const clientIp = normalizeIp(request.ip);
     let matchedBranch: typeof officeLocations.$inferSelect | null = null;
     let nearestBranch: typeof officeLocations.$inferSelect | null = null;
     let nearestDistance = Infinity;
     let isInGeofence = true;
+
+    if (config.wifiIpCheck) {
+      const branches = orgId
+        ? await db
+            .select()
+            .from(officeLocations)
+            .where(
+              and(
+                eq(officeLocations.orgId, orgId),
+                eq(officeLocations.isActive, true),
+              ),
+            )
+        : [];
+      const hasConfiguredIps = branches.some((b) => (b.allowedIps?.length ?? 0) > 0);
+      const ipMatchedBranch = await findMatchingBranchByIp(clientIp, branches);
+
+      if (!ipMatchedBranch) {
+        await db.insert(attendanceAuditLogs).values({
+          orgId: orgId || null,
+          actorId: userId,
+          targetUserId: userId,
+          action: "WIFI_IP_BLOCKED",
+          severity: "warning",
+          comment: `Check-out blocked outside allowed office Wi-Fi IP (${clientIp || "unknown"})`,
+          metadata: JSON.stringify({
+            punchType: "check_out",
+            clientIp,
+            deviceId: body.deviceId || null,
+          }),
+        });
+        return reply.status(403).send({
+          statusCode: 403,
+          error: "Forbidden",
+          clientIp,
+          message: hasConfiguredIps
+            ? `Office Wi-Fi required. Please connect to your office Wi-Fi to check out. (Detected IP: ${clientIp || "unknown"})`
+            : `Office Wi-Fi IP check is enabled, but no office Wi-Fi IP is configured yet. Ask HR/Admin to add your office IP (${clientIp || "unknown"}) in Office Locations.`,
+        });
+      }
+
+      matchedBranch = ipMatchedBranch;
+      isInGeofence = true;
+    }
 
     if (config.gpsCheck) {
       if (body.isMockLocation) {

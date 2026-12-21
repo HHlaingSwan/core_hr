@@ -35,6 +35,18 @@ export const DEFAULT_PERMISSIONS = [
     module: "employees",
   },
   {
+    code: "employees:suspend",
+    name: "Suspend / Reactivate Employees",
+    description: "Suspend active employee accounts and reactivate suspended accounts",
+    module: "employees",
+  },
+  {
+    code: "employees:delete",
+    name: "Delete Employees",
+    description: "Permanently remove employee accounts from the organization",
+    module: "employees",
+  },
+  {
     code: "employees:salary:view",
     name: "View Salary & Compensation",
     description:

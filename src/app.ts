@@ -36,6 +36,7 @@ function isAuthRoute(url: string): boolean {
 
 export function buildApp() {
   const app = Fastify({
+    trustProxy: true,
     bodyLimit: 8 * 1024 * 1024, // 8 MiB to support up to 5MB base64 image payloads
     logger: {
       level: config.nodeEnv === "development" ? "info" : "warn",

@@ -39,6 +39,7 @@ const envSchema = z
       z.string().min(1).optional()
     ),
     GPS_CHECK: z.string().optional(),
+    WIFI_IP_CHECK: z.string().optional(),
     APP_TIMEZONE: z.preprocess(
       emptyToUndefined,
       z.string().min(1).default("Asia/Yangon")
@@ -100,6 +101,7 @@ export const config = {
   jwtSecret: env.JWT_SECRET ?? DEFAULT_JWT_SECRET,
   jwtRefreshSecret: env.JWT_REFRESH_SECRET ?? DEFAULT_JWT_REFRESH_SECRET,
   gpsCheck: env.GPS_CHECK === "true",
+  wifiIpCheck: env.WIFI_IP_CHECK === "true",
   appTimezone: env.APP_TIMEZONE,
   corsOrigins,
 };
