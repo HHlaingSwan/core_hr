@@ -99,9 +99,15 @@ export const activityLogsRoutes: FastifyPluginAsync = async (app) => {
         };
       });
 
-      await recordActivityLogs(entries);
+      const sensitiveEntries = entries.filter(
+        (entry) => entry.sensitivity === "sensitive",
+      );
 
-      return reply.status(201).send({ recorded: entries.length });
+      if (sensitiveEntries.length > 0) {
+        await recordActivityLogs(sensitiveEntries);
+      }
+
+      return reply.status(201).send({ recorded: sensitiveEntries.length });
     },
   );
 

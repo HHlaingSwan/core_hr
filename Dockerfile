@@ -41,6 +41,9 @@ COPY --from=builder /app/dist ./dist
 COPY src/db/ ./src/db/
 COPY drizzle.config.ts tsconfig.json ./
 
+# Ensure daily activity log directory is writable by non-root user
+RUN mkdir -p /app/logs && chown -R node:node /app/logs
+
 # Run container as non-root user
 USER node
 

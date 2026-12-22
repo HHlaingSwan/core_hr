@@ -29,9 +29,17 @@ import {
   recordActivityLogs,
 } from "./services/activity-log.service.js";
 
-function isAuthRoute(url: string): boolean {
+function isStrictAuthRoute(url: string): boolean {
   const path = url.split("?")[0];
-  return path === "/api/auth" || path.startsWith("/api/auth/");
+  return path === "/api/auth/login" || path === "/api/auth/register-org";
+}
+
+function getNormalizedEmailFromBody(body: unknown): string | null {
+  if (!body || typeof body !== "object") return null;
+  const email = (body as { email?: unknown }).email;
+  if (typeof email !== "string") return null;
+  const normalized = email.trim().toLowerCase();
+  return normalized ? normalized.slice(0, 120) : null;
 }
 
 export function buildApp() {
@@ -77,23 +85,43 @@ export function buildApp() {
     contentSecurityPolicy: false,
   });
 
-  // Rate Limiting (global 150 req/min; stricter 10 req/min on /api/auth)
+  // JWT Plugin
+  app.register(jwt, {
+    secret: config.jwtSecret,
+  });
+
+  // Rate Limiting (per-user 1000 req/min; login/register-org 50 req/min per IP+email)
   app.register(rateLimit, {
     global: true,
-    max: (req) => (isAuthRoute(req.url) ? 10 : 150),
+    hook: "preHandler",
+    max: (req) => (isStrictAuthRoute(req.url) ? 50 : 1000),
     timeWindow: "1 minute",
     keyGenerator: (req) => {
-      const bucket = isAuthRoute(req.url) ? "auth" : "global";
-      return `${bucket}:${req.ip}`;
+      if (isStrictAuthRoute(req.url)) {
+        const email = getNormalizedEmailFromBody(req.body);
+        return email ? `auth:${req.ip}:${email}` : `auth:${req.ip}`;
+      }
+
+      const authHeader = req.headers.authorization;
+      if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+        const token = authHeader.slice(7).trim();
+        if (token) {
+          try {
+            const payload = app.jwt.verify<{ userId?: string }>(token);
+            if (payload?.userId) {
+              return `user:${payload.userId}`;
+            }
+          } catch {
+            // Invalid/expired token falls back to IP bucket
+          }
+        }
+      }
+
+      return `ip:${req.ip}`;
     },
     allowList: (req) => req.url.split("?")[0] === "/health",
     skipOnError: true,
     ...(isRedisAvailable() ? { redis } : {}),
-  });
-
-  // JWT Plugin
-  app.register(jwt, {
-    secret: config.jwtSecret,
   });
 
   // Enterprise Idempotency Hooks
@@ -115,12 +143,6 @@ export function buildApp() {
       return;
     }
 
-    const isMutation =
-      method === "POST" ||
-      method === "PUT" ||
-      method === "PATCH" ||
-      method === "DELETE";
-
     const moduleName = extractModuleFromPath(cleanPath);
     const sensitivity = classifyActivitySensitivity({
       action: `${method} ${cleanPath}`,
@@ -128,9 +150,8 @@ export function buildApp() {
       pagePath: cleanPath,
     });
 
-    // Log all mutations + all sensitive GET reads (skip noisy background polling GETs)
-    const shouldLog =
-      isMutation || (method === "GET" && sensitivity === "sensitive");
+    // Log sensitive API events only (skip standard requests and polling)
+    const shouldLog = sensitivity === "sensitive";
 
     if (shouldLog) {
       const actor = (request as { user?: { userId?: string; email?: string; role?: string; orgId?: string } }).user;
