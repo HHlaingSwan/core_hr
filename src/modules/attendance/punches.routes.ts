@@ -203,7 +203,7 @@ export const punchesRoutes: FastifyPluginAsync = async (app: FastifyInstance) =>
 
   // 3b. Team Daily Attendance Roster (Scoped by Organization & Manager Hierarchy)
   app.get<{
-    Querystring: { date?: string };
+    Querystring: { date?: string; limit?: number; offset?: number };
   }>(
     "/team",
     {
@@ -221,6 +221,8 @@ export const punchesRoutes: FastifyPluginAsync = async (app: FastifyInstance) =>
       }
 
       const targetDate = request.query?.date || getNowInTimezone().date;
+      const limit = Math.min(Math.max(1, Number(request.query?.limit) || 10), 50);
+      const offset = Math.max(0, Number(request.query?.offset) || 0);
       const hasOrgScope = hasAnyEffectivePermission(await getUserEffectivePermissions(request.user.userId), ["employees:view_all", "employees:manage", "attendance:manage"]);
 
       const conditions = [
@@ -250,7 +252,9 @@ export const punchesRoutes: FastifyPluginAsync = async (app: FastifyInstance) =>
         .from(attendanceRecords)
         .innerJoin(users, eq(attendanceRecords.userId, users.id))
         .where(and(...conditions))
-        .orderBy(users.employeeCode);
+        .orderBy(users.employeeCode)
+        .limit(limit)
+        .offset(offset);
 
       return reply.send(
         rows.map((r) => ({

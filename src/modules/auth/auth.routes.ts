@@ -10,6 +10,7 @@ import {
   authenticate,
   getUserEffectivePermissions,
 } from "../../middleware/auth.js";
+import { encodePermissions } from "./permission-codes.js";
 import {
   changePasswordSchema,
   formatAuthValidationError,
@@ -309,7 +310,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         designation:
           user.designation ||
           (roleCapitalized === "Employee" ? "Staff" : roleCapitalized),
-        permissions: effective.permissions,
+        permissions: encodePermissions(effective.permissions),
         mustChangePassword: user.mustChangePassword,
         tempPassword: user.tempPassword || undefined,
         joinDate: user.startDate || new Date().toISOString().split("T")[0],
@@ -382,7 +383,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         designation:
           account.designation ||
           (roleCapitalized === "Employee" ? "Staff" : roleCapitalized),
-        permissions: effective.permissions,
+        permissions: encodePermissions(effective.permissions),
         mustChangePassword: account.mustChangePassword,
         gender: account.gender || undefined,
         nrcNumber: account.nrcNumber || undefined,
@@ -428,7 +429,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       designation:
         user.designation ||
         (roleCapitalized === "Employee" ? "Staff" : roleCapitalized),
-      permissions: effective.permissions,
+      permissions: encodePermissions(effective.permissions),
       mustChangePassword: user.mustChangePassword,
       joinDate: user.startDate || new Date().toISOString().split("T")[0],
       probationEndDate: user.probationEndDate || undefined,

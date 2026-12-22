@@ -24,7 +24,7 @@ import {
 
 export const adminRecordsRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   // 12. Daily Attendance Logs & Real-time Counts (HR / Admin / Manager)
-  app.get<{ Querystring: { date?: string } }>(
+  app.get<{ Querystring: { date?: string; limit?: number; offset?: number; status?: string; search?: string } }>(
     "/daily-logs",
     { preHandler: [authorizeRoleOrPermission(["admin", "hr", "manager", "finance", "c_level"], ["attendance:view"])] },
     async (request, reply) => {
@@ -33,6 +33,10 @@ export const adminRecordsRoutes: FastifyPluginAsync = async (app: FastifyInstanc
         return reply.status(400).send({ message: "Organization ID is required" });
       }
       const targetDate = request.query.date || new Date().toISOString().split("T")[0];
+      const limit = Math.min(Math.max(1, Number(request.query.limit) || 10), 50);
+      const offset = Math.max(0, Number(request.query.offset) || 0);
+      const statusFilter = (request.query.status || "").trim().toLowerCase();
+      const searchFilter = (request.query.search || "").trim().toLowerCase();
 
       const [activeEmployees, dayRecords, approvedLeaves] = await Promise.all([
         db
@@ -147,6 +151,23 @@ export const adminRecordsRoutes: FastifyPluginAsync = async (app: FastifyInstanc
         };
       });
 
+      const filteredLogs = logs.filter((log) => {
+        if (statusFilter && statusFilter !== "all") {
+          if (statusFilter === "late") {
+            if (log.status !== "late" && log.status !== "half_day") return false;
+          } else if (log.status !== statusFilter) {
+            return false;
+          }
+        }
+        if (searchFilter) {
+          const haystack = `${log.employeeName || ""} ${log.employeeCode || ""} ${log.departmentName || ""} ${log.locationName || ""}`.toLowerCase();
+          if (!haystack.includes(searchFilter)) return false;
+        }
+        return true;
+      });
+      const total = filteredLogs.length;
+      const pagedLogs = filteredLogs.slice(offset, offset + limit);
+
       return reply.send({
         date: targetDate,
         counts: {
@@ -157,7 +178,13 @@ export const adminRecordsRoutes: FastifyPluginAsync = async (app: FastifyInstanc
           onLeave,
           absent,
         },
-        logs,
+        pagination: {
+          limit,
+          offset,
+          total,
+          hasMore: offset + pagedLogs.length < total,
+        },
+        logs: pagedLogs,
       });
     },
   );
@@ -348,7 +375,7 @@ export const adminRecordsRoutes: FastifyPluginAsync = async (app: FastifyInstanc
         )
         .orderBy(asc(attendanceRecords.date));
 
-      return reply.send({
+return reply.send({
         userId,
         month,
         records: rows.map((r) => ({
@@ -418,7 +445,7 @@ export const adminRecordsRoutes: FastifyPluginAsync = async (app: FastifyInstanc
         }),
       );
 
-      return reply.send({
+return reply.send({
         message: `Attendance log updated for ${targetUser.name}`,
         record: result,
       });
@@ -504,7 +531,7 @@ export const adminRecordsRoutes: FastifyPluginAsync = async (app: FastifyInstanc
         return deleted ?? null;
       });
 
-      return reply.send({
+return reply.send({
         message: `Attendance reset to unset for ${targetUser.name} (${body.date})`,
         deleted: Boolean(deletedRecord),
       });
@@ -589,7 +616,7 @@ export const adminRecordsRoutes: FastifyPluginAsync = async (app: FastifyInstanc
         }
       });
 
-      return reply.send({
+return reply.send({
         message: `Updated ${updatedCount} attendance record(s)`,
         updatedCount,
         skippedCount: errors.length,

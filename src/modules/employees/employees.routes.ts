@@ -288,7 +288,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     const { departmentId, branchId, scope, view, search, role } = request.query;
     const isDirectoryScope = scope === "directory";
     const isSummaryView = !isDirectoryScope && view === "summary";
-    const limit = Math.min(Math.max(1, Number(request.query.limit) || 50), 100);
+    const limit = Math.min(Math.max(1, Number(request.query.limit) || 10), 50);
     const offset = Math.max(0, Number(request.query.offset) || 0);
 
     const conditions = [eq(users.orgId, orgId), eq(users.isOrgAdmin, false)];

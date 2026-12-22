@@ -6,6 +6,7 @@ import { punchesRoutes } from "./punches.routes.js";
 import { approvalsRoutes } from "./approvals.routes.js";
 import { adminRecordsRoutes } from "./admin-records.routes.js";
 import { monthlyReportRoutes } from "./monthly-report.routes.js";
+import { calendarRoutes } from "./calendar.routes.js";
 
 export const attendanceRoutes: FastifyPluginAsync = async (
   app: FastifyInstance,
@@ -18,4 +19,5 @@ export const attendanceRoutes: FastifyPluginAsync = async (
   await app.register(approvalsRoutes);
   await app.register(adminRecordsRoutes);
   await app.register(monthlyReportRoutes);
+  await app.register(calendarRoutes);
 };
