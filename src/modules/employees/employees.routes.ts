@@ -1557,4 +1557,97 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       credentials,
     });
   });
+
+  // 5. Reset Employee Password (Strictly Org Admin Only)
+  app.post<{
+    Params: { id: string };
+  }>(
+    "/:id/reset-password",
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const callerId = request.user.userId;
+      const orgId = request.user.orgId;
+      const { id } = request.params;
+
+      if (!orgId) {
+        return reply.status(400).send({ message: "Organization ID is required" });
+      }
+
+      // Verify caller is strictly an Organization Admin in DB
+      const [caller] = await db
+        .select({
+          id: users.id,
+          orgId: users.orgId,
+          role: users.role,
+          isOrgAdmin: users.isOrgAdmin,
+        })
+        .from(users)
+        .where(eq(users.id, callerId))
+        .limit(1);
+
+      const isCallerOrgAdmin = Boolean(
+        caller &&
+          caller.orgId === orgId &&
+          (caller.isOrgAdmin || caller.role?.toLowerCase() === "org_admin"),
+      );
+
+      if (!isCallerOrgAdmin) {
+        return reply.status(403).send({
+          statusCode: 403,
+          error: "Forbidden",
+          message: "Only the Organization Admin can reset employee passwords.",
+        });
+      }
+
+      const [target] = await db
+        .select({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          role: users.role,
+          isOrgAdmin: users.isOrgAdmin,
+        })
+        .from(users)
+        .where(and(eq(users.id, id), eq(users.orgId, orgId)))
+        .limit(1);
+
+      if (!target) {
+        return reply.status(404).send({ message: "Employee not found" });
+      }
+
+      if (target.role?.toLowerCase() === "superadmin" || target.isOrgAdmin) {
+        return reply.status(403).send({
+          message: "Cannot reset password for a protected administrator account.",
+        });
+      }
+
+      const defaultPassword = "password123";
+      const passwordHash = await bcrypt.hash(defaultPassword, 10);
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(users)
+          .set({
+            passwordHash,
+            tempPassword: defaultPassword,
+            mustChangePassword: true,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(users.id, target.id), eq(users.orgId, orgId)));
+
+        // Revoke active refresh tokens so user must re-authenticate and change password
+        await tx
+          .update(refreshTokens)
+          .set({ isRevoked: true })
+          .where(eq(refreshTokens.userId, target.id));
+      });
+
+      return reply.send({
+        message: `Password reset to default for ${target.name}. They must change it on next sign-in.`,
+        userId: target.id,
+        email: target.email,
+        mustChangePassword: true,
+      });
+    },
+  );
 };

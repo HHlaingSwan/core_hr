@@ -2,6 +2,7 @@ import {
   pgTable,
   uuid,
   text,
+  boolean,
   integer,
   timestamp,
 } from "drizzle-orm/pg-core";
@@ -22,6 +23,8 @@ export const organizations = pgTable("organizations", {
   taxId: text("tax_id"),
   phone: text("phone"),
   address: text("address"),
+  gpsCheck: boolean("gps_check").default(false).notNull(),
+  wifiIpCheck: boolean("wifi_ip_check").default(false).notNull(),
   version: integer("version").default(1).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),

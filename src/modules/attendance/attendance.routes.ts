@@ -195,11 +195,84 @@ export const attendanceRoutes: FastifyPluginAsync = async (
   });
 
   // 1a. Detect Caller's Current IP (for Office Wi-Fi IP setup)
+  const getOrgVerificationSettings = async (orgId?: string | null) => {
+    if (!orgId) {
+      return { gpsCheck: config.gpsCheck, wifiIpCheck: config.wifiIpCheck };
+    }
+    const [org] = await db
+      .select({
+        gpsCheck: organizations.gpsCheck,
+        wifiIpCheck: organizations.wifiIpCheck,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, orgId))
+      .limit(1);
+    return {
+      gpsCheck: org?.gpsCheck ?? config.gpsCheck,
+      wifiIpCheck: org?.wifiIpCheck ?? config.wifiIpCheck,
+    };
+  };
+
+  app.get("/verification-settings", async (request, reply) => {
+    const verification = await getOrgVerificationSettings(request.user.orgId);
+    return reply.send(verification);
+  });
+
+  app.put<{
+    Body: {
+      gpsCheck?: boolean;
+      wifiIpCheck?: boolean;
+    };
+  }>(
+    "/verification-settings",
+    {
+      preHandler: [
+        authorizeRoleOrPermission(["admin", "hr", "c_level"], ["shifts:manage"]),
+      ],
+    },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply
+          .status(400)
+          .send({ message: "Organization context is required" });
+      }
+      const updates: Partial<{
+        gpsCheck: boolean;
+        wifiIpCheck: boolean;
+        updatedAt: Date;
+      }> = { updatedAt: new Date() };
+      if (typeof request.body?.gpsCheck === "boolean") {
+        updates.gpsCheck = request.body.gpsCheck;
+      }
+      if (typeof request.body?.wifiIpCheck === "boolean") {
+        updates.wifiIpCheck = request.body.wifiIpCheck;
+      }
+      const [updated] = await db
+        .update(organizations)
+        .set(updates)
+        .where(eq(organizations.id, orgId))
+        .returning({
+          gpsCheck: organizations.gpsCheck,
+          wifiIpCheck: organizations.wifiIpCheck,
+        });
+      if (!updated) {
+        return reply.status(404).send({ message: "Organization not found" });
+      }
+      return reply.send({
+        message: "Verification settings updated",
+        gpsCheck: updated.gpsCheck,
+        wifiIpCheck: updated.wifiIpCheck,
+      });
+    },
+  );
+
   app.get("/my-ip", async (request, reply) => {
+    const verification = await getOrgVerificationSettings(request.user.orgId);
     return reply.send({
       ip: normalizeIp(request.ip),
-      wifiIpCheck: config.wifiIpCheck,
-      gpsCheck: config.gpsCheck,
+      wifiIpCheck: verification.wifiIpCheck,
+      gpsCheck: verification.gpsCheck,
     });
   });
 
@@ -736,6 +809,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       )
     `);
 
+    const verification = await getOrgVerificationSettings(request.user.orgId);
     return reply.send({
       totalWorkingDays: workingDays[0]?.totalWorkingDays ?? 0,
       presentDays: stats?.presentCount || 0,
@@ -745,7 +819,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       onLeaveDays: stats?.onLeaveCount || 0,
       totalWorkHours,
       currentStatus,
-      gpsCheck: config.gpsCheck,
+      gpsCheck: verification.gpsCheck,
       todayRecord: todayRecord
         ? {
             id: todayRecord.id,
@@ -919,7 +993,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     let nearestDistance = Infinity;
     let isInGeofence = true;
 
-    if (config.wifiIpCheck) {
+    const verification = await getOrgVerificationSettings(orgId);
+    if (verification.wifiIpCheck) {
       const branches = orgId
         ? await db
             .select()
@@ -962,7 +1037,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       isInGeofence = true;
     }
 
-    if (config.gpsCheck) {
+    if (verification.gpsCheck) {
       if (body.isMockLocation) {
         await db.insert(attendanceAuditLogs).values({
           orgId: orgId || null,
@@ -1043,7 +1118,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     const { lateMinutes, isLate, isHalfDay } = evaluateCheckInTiming(now, effectiveShift);
 
     let punchStatus = "present";
-    let locationName = !config.gpsCheck
+    let locationName = !verification.gpsCheck
       ? (body.address?.trim() || "Direct Punch (GPS Disabled)")
       : (matchedBranch?.name || "Office Geofence Verified");
     const isOutsideGeofence = !isInGeofence;
@@ -1129,9 +1204,9 @@ export const attendanceRoutes: FastifyPluginAsync = async (
           ipAddress: clientIp || null,
           locationName,
           branchId: matchedBranch?.id || nearestBranch?.id || null,
-          source: config.wifiIpCheck
+          source: verification.wifiIpCheck
             ? "ip_office"
-            : config.gpsCheck
+            : verification.gpsCheck
               ? "mobile_geo"
               : "manual",
           note,
@@ -1159,9 +1234,9 @@ export const attendanceRoutes: FastifyPluginAsync = async (
           deviceId: body.deviceId,
           ipAddress: clientIp || null,
           locationName,
-          source: config.wifiIpCheck
+          source: verification.wifiIpCheck
             ? "ip_office"
-            : config.gpsCheck
+            : verification.gpsCheck
               ? "mobile_geo"
               : "manual",
           note,
@@ -1218,7 +1293,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     let nearestDistance = Infinity;
     let isInGeofence = true;
 
-    if (config.wifiIpCheck) {
+    const verification = await getOrgVerificationSettings(orgId);
+    if (verification.wifiIpCheck) {
       const branches = orgId
         ? await db
             .select()
@@ -1261,7 +1337,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       isInGeofence = true;
     }
 
-    if (config.gpsCheck) {
+    if (verification.gpsCheck) {
       if (body.isMockLocation) {
         await db.insert(attendanceAuditLogs).values({
           orgId: orgId || null,
@@ -2261,16 +2337,23 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       reason: string;
     },
   ) {
+    const computeWorkMinutes = (inTime: string | null, outTime: string | null): number => {
+      if (!inTime || !outTime) return 0;
+      const [inH, inM] = inTime.split(":").map(Number);
+      const [outH, outM] = outTime.split(":").map(Number);
+      if (
+        Number.isFinite(inH) &&
+        Number.isFinite(inM) &&
+        Number.isFinite(outH) &&
+        Number.isFinite(outM)
+      ) {
+        return Math.max(0, (outH * 60 + outM) - (inH * 60 + inM));
+      }
+      return 0;
+    };
+
     const clockIn = normalizeManualTime(params.clockInTime);
     const clockOut = normalizeManualTime(params.clockOutTime);
-    let workMinutes = 0;
-    if (clockIn && clockOut) {
-      const [inH, inM] = clockIn.split(":").map(Number);
-      const [outH, outM] = clockOut.split(":").map(Number);
-      if (Number.isFinite(inH) && Number.isFinite(inM) && Number.isFinite(outH) && Number.isFinite(outM)) {
-        workMinutes = Math.max(0, (outH * 60 + outM) - (inH * 60 + inM));
-      }
-    }
 
     const [existing] = await tx
       .select()
@@ -2280,13 +2363,19 @@ export const attendanceRoutes: FastifyPluginAsync = async (
 
     let record;
     if (existing) {
+      const finalClockIn = clockIn ?? existing.clockInTime;
+      const finalClockOut = clockOut ?? existing.clockOutTime;
+      const workMinutes =
+        finalClockIn && finalClockOut
+          ? computeWorkMinutes(finalClockIn, finalClockOut)
+          : existing.workMinutes;
       const [updated] = await tx
         .update(attendanceRecords)
         .set({
-          clockInTime: clockIn ?? existing.clockInTime,
-          clockOutTime: clockOut ?? existing.clockOutTime,
+          clockInTime: finalClockIn,
+          clockOutTime: finalClockOut,
           status: params.status ?? existing.status,
-          workMinutes: clockIn && clockOut ? workMinutes : existing.workMinutes,
+          workMinutes,
           source: "manual",
           isRegularized: true,
           regularizedBy: params.callerId,
@@ -2297,6 +2386,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
         .returning();
       record = updated;
     } else {
+      const workMinutes = computeWorkMinutes(clockIn, clockOut);
       const [created] = await tx
         .insert(attendanceRecords)
         .values({

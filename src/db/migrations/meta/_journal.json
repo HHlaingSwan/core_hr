@@ -43,6 +43,13 @@
       "when": 1797855000000,
       "tag": "0005_office_locations_allowed_ips",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797900000000,
+      "tag": "0006_org_attendance_verification",
+      "breakpoints": true
     }
   ]
 }
