@@ -1,4 +1,4 @@
-import { FastifyInstance, FastifyPluginAsync } from "fastify";
+﻿import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { eq, and, ilike, or, sql, inArray, lte, gte } from "drizzle-orm";
@@ -286,6 +286,141 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     }
 
     const { departmentId, branchId, scope, view, search, role } = request.query;
+
+    // Lightweight Redis-cached active hierarchy mode (shared by Org Chart & Manager/Staff lookup dropdowns)
+    if (view === "tree") {
+      const payload = await cacheService.getOrSet(
+        `org_chart:${orgId}`,
+        async () => {
+          const [members, userRoleRows, orgRoles, rolePermRows] = await Promise.all([
+            db
+              .select({
+                id: users.id,
+                employeeCode: users.employeeCode,
+                name: users.name,
+                email: users.email,
+                avatarUrl: users.avatarUrl,
+                role: users.role,
+                roleId: users.roleId,
+                isOrgAdmin: users.isOrgAdmin,
+                branchId: users.branchId,
+                departmentId: users.departmentId,
+                departmentName: users.departmentName,
+                designation: users.designation,
+                orgRank: users.orgRank,
+                managerId: users.managerId,
+                managerName: users.managerName,
+                active: users.active,
+              })
+              .from(users)
+              .where(and(eq(users.orgId, orgId), eq(users.active, true), eq(users.isOrgAdmin, false)))
+              .orderBy(users.employeeCode),
+            db
+              .select({
+                userId: userRoles.userId,
+                roleId: roles.id,
+              })
+              .from(userRoles)
+              .innerJoin(roles, eq(userRoles.roleId, roles.id))
+              .where(eq(roles.orgId, orgId)),
+            db
+              .select({ id: roles.id, name: roles.name, rankLevel: roles.rankLevel })
+              .from(roles)
+              .where(eq(roles.orgId, orgId)),
+            db
+              .select({
+                roleId: rolePermissions.roleId,
+                permissionCode: rolePermissions.permissionCode,
+              })
+              .from(rolePermissions)
+              .innerJoin(roles, eq(rolePermissions.roleId, roles.id))
+              .where(eq(roles.orgId, orgId)),
+          ]);
+
+          const permsByRoleId = new Map<string, string[]>();
+          for (const row of rolePermRows) {
+            const list = permsByRoleId.get(row.roleId) ?? [];
+            list.push(row.permissionCode);
+            permsByRoleId.set(row.roleId, list);
+          }
+
+          const roleById = new Map(orgRoles.map((r) => [r.id, r]));
+          const userRoleIdsMap = new Map<string, string[]>();
+          for (const row of userRoleRows) {
+            const list = userRoleIdsMap.get(row.userId) ?? [];
+            list.push(row.roleId);
+            userRoleIdsMap.set(row.userId, list);
+          }
+
+          const visibleMembers = members.filter(
+            (m) => !m.isOrgAdmin && m.role.toLowerCase() !== "org_admin"
+          );
+
+          const visibleIds = new Set(visibleMembers.map((m) => m.id));
+          const rawManagerMap = new Map<string, string | null>(
+            visibleMembers.map((m) => [
+              m.id,
+              m.managerId && m.managerId !== m.id && visibleIds.has(m.managerId)
+                ? m.managerId
+                : null,
+            ])
+          );
+
+          const safeManagerMap = new Map<string, string | null>();
+          for (const m of visibleMembers) {
+            let curr: string | null = rawManagerMap.get(m.id) ?? null;
+            const visited = new Set<string>([m.id]);
+            let hasCycle = false;
+            while (curr) {
+              if (visited.has(curr)) {
+                hasCycle = true;
+                break;
+              }
+              visited.add(curr);
+              curr = rawManagerMap.get(curr) ?? null;
+            }
+            safeManagerMap.set(m.id, hasCycle ? null : (rawManagerMap.get(m.id) ?? null));
+          }
+
+          const enrichedMembers = visibleMembers.map((m) => {
+            const assignedIds = userRoleIdsMap.get(m.id) ?? [];
+            const memberRoleIds =
+              assignedIds.length > 0 ? assignedIds : m.roleId ? [m.roleId] : [];
+            const resolvedRoles = memberRoleIds
+              .map((id) => roleById.get(id))
+              .filter((r): r is { id: string; name: string; rankLevel: number } => Boolean(r))
+              .sort((a, b) => a.rankLevel - b.rankLevel);
+
+            const primaryRole = resolvedRoles[0] ?? null;
+            const roleRank = primaryRole ? primaryRole.rankLevel : null;
+            const roleName = primaryRole ? primaryRole.name : null;
+            const effectiveRank = m.orgRank ?? roleRank;
+            const permissions = Array.from(
+              new Set(memberRoleIds.flatMap((id) => permsByRoleId.get(id) ?? []))
+            );
+            const safeMgrId = safeManagerMap.get(m.id) ?? null;
+
+            return {
+              ...m,
+              managerId: safeMgrId,
+              managerName: safeMgrId ? m.managerName : null,
+              orgRank: m.orgRank ?? null,
+              roleName,
+              rankLevel: effectiveRank,
+              permissions,
+            };
+          });
+
+          return {
+            count: enrichedMembers.length,
+            employees: enrichedMembers,
+          };
+        },
+        120,
+      );
+
+      return reply.send(payload);
+    }
     const isDirectoryScope = scope === "directory";
     const isSummaryView = !isDirectoryScope && view === "summary";
     const limit = Math.min(Math.max(1, Number(request.query.limit) || 10), 50);
@@ -614,148 +749,6 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       offset,
       employees: sanitizedList,
     });
-  });
-
-  // 1b. Get Public Organization Chart Hierarchy (Authenticated, non-sensitive fields only)
-  app.get("/org-chart", { preHandler: [authenticate] }, async (request, reply) => {
-    const orgId = request.user.orgId;
-    if (!orgId) {
-      return reply.status(400).send({ message: "User is not associated with an organization" });
-    }
-
-    const payload = await cacheService.getOrSet(
-      `org_chart:${orgId}`,
-      async () => {
-        const [members, userRoleRows, orgRoles, rolePermRows] = await Promise.all([
-          db
-            .select({
-              id: users.id,
-              employeeCode: users.employeeCode,
-              name: users.name,
-              email: users.email,
-              avatarUrl: users.avatarUrl,
-              role: users.role,
-              roleId: users.roleId,
-              isOrgAdmin: users.isOrgAdmin,
-              branchId: users.branchId,
-              departmentId: users.departmentId,
-              departmentName: users.departmentName,
-              designation: users.designation,
-              orgRank: users.orgRank,
-              managerId: users.managerId,
-              managerName: users.managerName,
-              active: users.active,
-            })
-            .from(users)
-            .where(and(eq(users.orgId, orgId), eq(users.active, true), eq(users.isOrgAdmin, false)))
-            .orderBy(users.employeeCode),
-          db
-            .select({
-              userId: userRoles.userId,
-              roleId: roles.id,
-            })
-            .from(userRoles)
-            .innerJoin(roles, eq(userRoles.roleId, roles.id))
-            .where(eq(roles.orgId, orgId)),
-          db
-            .select({ id: roles.id, name: roles.name, rankLevel: roles.rankLevel })
-            .from(roles)
-            .where(eq(roles.orgId, orgId)),
-          db
-            .select({
-              roleId: rolePermissions.roleId,
-              permissionCode: rolePermissions.permissionCode,
-            })
-            .from(rolePermissions)
-            .innerJoin(roles, eq(rolePermissions.roleId, roles.id))
-            .where(eq(roles.orgId, orgId)),
-        ]);
-
-        const permsByRoleId = new Map<string, string[]>();
-        for (const row of rolePermRows) {
-          const list = permsByRoleId.get(row.roleId) ?? [];
-          list.push(row.permissionCode);
-          permsByRoleId.set(row.roleId, list);
-        }
-
-        const roleById = new Map(orgRoles.map((r) => [r.id, r]));
-        const userRoleIdsMap = new Map<string, string[]>();
-        for (const row of userRoleRows) {
-          const list = userRoleIdsMap.get(row.userId) ?? [];
-          list.push(row.roleId);
-          userRoleIdsMap.set(row.userId, list);
-        }
-
-        // Exclude system org_admin accounts from the organization chart
-        const visibleMembers = members.filter(
-          (m) => !m.isOrgAdmin && m.role.toLowerCase() !== "org_admin"
-        );
-
-        const visibleIds = new Set(visibleMembers.map((m) => m.id));
-        const rawManagerMap = new Map<string, string | null>(
-          visibleMembers.map((m) => [
-            m.id,
-            m.managerId && m.managerId !== m.id && visibleIds.has(m.managerId)
-              ? m.managerId
-              : null,
-          ])
-        );
-
-        // Break any legacy reporting cycles so the client always receives a valid forest
-        const safeManagerMap = new Map<string, string | null>();
-        for (const m of visibleMembers) {
-          let curr: string | null = rawManagerMap.get(m.id) ?? null;
-          const visited = new Set<string>([m.id]);
-          let hasCycle = false;
-          while (curr) {
-            if (visited.has(curr)) {
-              hasCycle = true;
-              break;
-            }
-            visited.add(curr);
-            curr = rawManagerMap.get(curr) ?? null;
-          }
-          safeManagerMap.set(m.id, hasCycle ? null : (rawManagerMap.get(m.id) ?? null));
-        }
-
-        const enrichedMembers = visibleMembers.map((m) => {
-          const assignedIds = userRoleIdsMap.get(m.id) ?? [];
-          const memberRoleIds =
-            assignedIds.length > 0 ? assignedIds : m.roleId ? [m.roleId] : [];
-          const resolvedRoles = memberRoleIds
-            .map((id) => roleById.get(id))
-            .filter((r): r is { id: string; name: string; rankLevel: number } => Boolean(r))
-            .sort((a, b) => a.rankLevel - b.rankLevel);
-
-          const primaryRole = resolvedRoles[0] ?? null;
-          const roleRank = primaryRole ? primaryRole.rankLevel : null;
-          const roleName = primaryRole ? primaryRole.name : null;
-          const effectiveRank = m.orgRank ?? roleRank;
-          const permissions = Array.from(
-            new Set(memberRoleIds.flatMap((id) => permsByRoleId.get(id) ?? []))
-          );
-          const safeMgrId = safeManagerMap.get(m.id) ?? null;
-
-          return {
-            ...m,
-            managerId: safeMgrId,
-            managerName: safeMgrId ? m.managerName : null,
-            orgRank: m.orgRank ?? null,
-            roleName,
-            rankLevel: effectiveRank,
-            permissions,
-          };
-        });
-
-        return {
-          count: enrichedMembers.length,
-          employees: enrichedMembers,
-        };
-      },
-      120,
-    );
-
-    return reply.send(payload);
   });
 
   // 1c. Get Single Employee Full Detail (PII, emergency contact, bank/salary if permitted, roles & permissions)
@@ -1158,6 +1151,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     });
 
     const resolvedPermissions = await getPermissionsForRoleIds(resolvedRoleIds);
+    await cacheService.del(`org_chart:${orgId}`);
 
     return reply.status(201).send({
       message: "Employee provisioned successfully with standard annual leave allocations",
@@ -1416,6 +1410,9 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         ).map((r) => r.roleId);
     const effectiveRoleIds = finalRoleIds.length > 0 ? finalRoleIds : updated.roleId ? [updated.roleId] : [];
     const resolvedPermissions = await getPermissionsForRoleIds(effectiveRoleIds);
+    if (updated.orgId) {
+      await cacheService.del(`org_chart:${updated.orgId}`);
+    }
 
     return reply.send({
       message: "Employee updated successfully",
@@ -1784,6 +1781,8 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         });
       }
     });
+
+    await cacheService.del(`org_chart:${orgId}`);
 
     return reply.status(201).send({
       message: `Bulk import completed: ${credentials.length} created, ${skipped.length} skipped`,

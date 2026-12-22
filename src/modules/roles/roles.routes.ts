@@ -474,13 +474,6 @@ export const DEFAULT_MODULE_ACCESS_RULES: ModuleAccessRuleDefinition[] = [
     fallbackRoles: ["manager", "hr", "payroll", "admin", "director", "c_level"],
   },
   {
-    moduleKey: "calendar",
-    mode: "baseline",
-    requiredPermissions: [],
-    matchMode: "any",
-    fallbackRoles: ["manager", "hr", "payroll", "admin", "director", "c_level"],
-  },
-  {
     moduleKey: "myRequests",
     mode: "baseline",
     requiredPermissions: [],
