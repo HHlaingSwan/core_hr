@@ -820,6 +820,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       totalWorkHours,
       currentStatus,
       gpsCheck: verification.gpsCheck,
+      wifiIpCheck: verification.wifiIpCheck,
       todayRecord: todayRecord
         ? {
             id: todayRecord.id,
@@ -994,8 +995,10 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     let isInGeofence = true;
 
     const verification = await getOrgVerificationSettings(orgId);
-    if (verification.wifiIpCheck) {
-      const branches = orgId
+    let verifiedMethod: "wifi_ip" | "gps" | "manual" | "remote" = "manual";
+    let verificationMessage = "Direct punch recorded (no GPS or Wi-Fi IP check required).";
+    const branchesForCheck =
+      (verification.wifiIpCheck || verification.gpsCheck) && orgId
         ? await db
             .select()
             .from(officeLocations)
@@ -1006,38 +1009,43 @@ export const attendanceRoutes: FastifyPluginAsync = async (
               ),
             )
         : [];
-      const hasConfiguredIps = branches.some((b) => (b.allowedIps?.length ?? 0) > 0);
-      const ipMatchedBranch = await findMatchingBranchByIp(clientIp, branches);
-
-      if (!ipMatchedBranch) {
-        await db.insert(attendanceAuditLogs).values({
-          orgId: orgId || null,
-          actorId: userId,
-          targetUserId: userId,
-          action: "WIFI_IP_BLOCKED",
-          severity: "warning",
-          comment: `Check-in blocked outside allowed office Wi-Fi IP (${clientIp || "unknown"})`,
-          metadata: JSON.stringify({
-            punchType: "check_in",
-            clientIp,
-            deviceId: body.deviceId || null,
-          }),
-        });
-        return reply.status(403).send({
-          statusCode: 403,
-          error: "Forbidden",
-          clientIp,
-          message: hasConfiguredIps
-            ? `Office Wi-Fi required. Please connect to your office Wi-Fi to check in. (Detected IP: ${clientIp || "unknown"})`
-            : `Office Wi-Fi IP check is enabled, but no office Wi-Fi IP is configured yet. Ask HR/Admin to add your office IP (${clientIp || "unknown"}) in Office Locations.`,
-        });
+    const hasConfiguredIps = branchesForCheck.some((b) => (b.allowedIps?.length ?? 0) > 0);
+    let ipMatchedBranch: typeof officeLocations.$inferSelect | null = null;
+    if (verification.wifiIpCheck) {
+      ipMatchedBranch = await findMatchingBranchByIp(clientIp, branchesForCheck);
+      if (ipMatchedBranch) {
+        matchedBranch = ipMatchedBranch;
+        isInGeofence = true;
+        verifiedMethod = "wifi_ip";
+        verificationMessage = `Verified via Office Wi-Fi IP (${clientIp || "matched"}) at ${ipMatchedBranch.name}.`;
       }
-
-      matchedBranch = ipMatchedBranch;
-      isInGeofence = true;
     }
 
-    if (verification.gpsCheck) {
+    if (verification.wifiIpCheck && !verification.gpsCheck && !ipMatchedBranch) {
+      await db.insert(attendanceAuditLogs).values({
+        orgId: orgId || null,
+        actorId: userId,
+        targetUserId: userId,
+        action: "WIFI_IP_BLOCKED",
+        severity: "warning",
+        comment: `Check-in blocked outside allowed office Wi-Fi IP (${clientIp || "unknown"})`,
+        metadata: JSON.stringify({
+          punchType: "check_in",
+          clientIp,
+          deviceId: body.deviceId || null,
+        }),
+      });
+      return reply.status(403).send({
+        statusCode: 403,
+        error: "Forbidden",
+        clientIp,
+        message: hasConfiguredIps
+          ? `Office Wi-Fi required. Please connect to your office Wi-Fi to check in. (Detected IP: ${clientIp || "unknown"})`
+          : `Office Wi-Fi IP check is enabled, but no office Wi-Fi IP is configured yet. Ask HR/Admin to add your office IP (${clientIp || "unknown"}) in Office Locations.`,
+      });
+    }
+
+    if (verification.gpsCheck && !ipMatchedBranch) {
       if (body.isMockLocation) {
         await db.insert(attendanceAuditLogs).values({
           orgId: orgId || null,
@@ -1060,20 +1068,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (
         });
       }
 
-      const branches = orgId
-        ? await db
-            .select()
-            .from(officeLocations)
-            .where(
-              and(
-                eq(officeLocations.orgId, orgId),
-                eq(officeLocations.isActive, true),
-              ),
-            )
-        : [];
-
-      if (branches.length > 0 && body.latitude && body.longitude) {
-        for (const branch of branches) {
+      if (branchesForCheck.length > 0 && body.latitude && body.longitude) {
+        for (const branch of branchesForCheck) {
           const dist = getDistanceInMeters(
             body.latitude,
             body.longitude,
@@ -1095,21 +1091,32 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       }
 
       isInGeofence = matchedBranch !== null;
-
-      if (!isInGeofence && branches.length > 0 && !body.isRemoteConfirmed) {
+      if (isInGeofence && matchedBranch) {
+        verifiedMethod = "gps";
+        const distLabel = Number.isFinite(nearestDistance) ? `${nearestDistance}m from ` : "";
+        verificationMessage = `Verified via GPS location (${distLabel}${matchedBranch.name}).`;
+      } else if (branchesForCheck.length > 0 && !body.isRemoteConfirmed) {
         const nearestName = nearestBranch?.name || "the office";
-        const distanceDisplay =
-          nearestDistance < 1000
+        const distanceDisplay = Number.isFinite(nearestDistance)
+          ? nearestDistance < 1000
             ? `${nearestDistance}m`
-            : `${(nearestDistance / 1000).toFixed(1)}km`;
+            : `${(nearestDistance / 1000).toFixed(1)}km`
+          : "unknown distance";
+        const msg = verification.wifiIpCheck
+          ? `Not connected to office Wi-Fi IP (${clientIp || "unknown"}) and outside GPS range (Nearest: ${nearestName}, ${distanceDisplay} away). Connect to office Wi-Fi or move within range.`
+          : `You are not within range of any office (Nearest: ${nearestName}, ${distanceDisplay} away). Do you want to submit a Remote Check-In?`;
 
         return reply.send({
           requiresRemoteConfirmation: true,
           nearestBranchName: nearestName,
           nearestBranchId: nearestBranch?.id,
-          distanceMeters: nearestDistance,
-          message: `You are not within range of any office (Nearest: ${nearestName}, ${distanceDisplay} away). Do you want to submit a Remote Check-In?`,
+          distanceMeters: Number.isFinite(nearestDistance) ? nearestDistance : null,
+          clientIp,
+          message: msg,
         });
+      } else if (!isInGeofence) {
+        verifiedMethod = "remote";
+        verificationMessage = "Remote / outsite check-in submitted for approval.";
       }
     }
 
@@ -1204,11 +1211,12 @@ export const attendanceRoutes: FastifyPluginAsync = async (
           ipAddress: clientIp || null,
           locationName,
           branchId: matchedBranch?.id || nearestBranch?.id || null,
-          source: verification.wifiIpCheck
-            ? "ip_office"
-            : verification.gpsCheck
-              ? "mobile_geo"
-              : "manual",
+          source:
+            verifiedMethod === "wifi_ip"
+              ? "ip_office"
+              : verifiedMethod === "gps" || verifiedMethod === "remote"
+                ? "mobile_geo"
+                : "manual",
           note,
           updatedAt: new Date(),
         })
@@ -1234,11 +1242,12 @@ export const attendanceRoutes: FastifyPluginAsync = async (
           deviceId: body.deviceId,
           ipAddress: clientIp || null,
           locationName,
-          source: verification.wifiIpCheck
-            ? "ip_office"
-            : verification.gpsCheck
-              ? "mobile_geo"
-              : "manual",
+          source:
+            verifiedMethod === "wifi_ip"
+              ? "ip_office"
+              : verifiedMethod === "gps" || verifiedMethod === "remote"
+                ? "mobile_geo"
+                : "manual",
           note,
         })
         .returning();
@@ -1263,6 +1272,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       workHours: 0,
       locationName: record.locationName,
       isOutsideGeofence,
+      verifiedBy: verifiedMethod,
+      verificationMessage,
       note: record.note,
     });
   });
@@ -1294,8 +1305,10 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     let isInGeofence = true;
 
     const verification = await getOrgVerificationSettings(orgId);
-    if (verification.wifiIpCheck) {
-      const branches = orgId
+    let verifiedMethod: "wifi_ip" | "gps" | "manual" | "remote" = "manual";
+    let verificationMessage = "Direct punch recorded (no GPS or Wi-Fi IP check required).";
+    const branchesForCheck =
+      (verification.wifiIpCheck || verification.gpsCheck) && orgId
         ? await db
             .select()
             .from(officeLocations)
@@ -1306,38 +1319,43 @@ export const attendanceRoutes: FastifyPluginAsync = async (
               ),
             )
         : [];
-      const hasConfiguredIps = branches.some((b) => (b.allowedIps?.length ?? 0) > 0);
-      const ipMatchedBranch = await findMatchingBranchByIp(clientIp, branches);
-
-      if (!ipMatchedBranch) {
-        await db.insert(attendanceAuditLogs).values({
-          orgId: orgId || null,
-          actorId: userId,
-          targetUserId: userId,
-          action: "WIFI_IP_BLOCKED",
-          severity: "warning",
-          comment: `Check-out blocked outside allowed office Wi-Fi IP (${clientIp || "unknown"})`,
-          metadata: JSON.stringify({
-            punchType: "check_out",
-            clientIp,
-            deviceId: body.deviceId || null,
-          }),
-        });
-        return reply.status(403).send({
-          statusCode: 403,
-          error: "Forbidden",
-          clientIp,
-          message: hasConfiguredIps
-            ? `Office Wi-Fi required. Please connect to your office Wi-Fi to check out. (Detected IP: ${clientIp || "unknown"})`
-            : `Office Wi-Fi IP check is enabled, but no office Wi-Fi IP is configured yet. Ask HR/Admin to add your office IP (${clientIp || "unknown"}) in Office Locations.`,
-        });
+    const hasConfiguredIps = branchesForCheck.some((b) => (b.allowedIps?.length ?? 0) > 0);
+    let ipMatchedBranch: typeof officeLocations.$inferSelect | null = null;
+    if (verification.wifiIpCheck) {
+      ipMatchedBranch = await findMatchingBranchByIp(clientIp, branchesForCheck);
+      if (ipMatchedBranch) {
+        matchedBranch = ipMatchedBranch;
+        isInGeofence = true;
+        verifiedMethod = "wifi_ip";
+        verificationMessage = `Verified via Office Wi-Fi IP (${clientIp || "matched"}) at ${ipMatchedBranch.name}.`;
       }
-
-      matchedBranch = ipMatchedBranch;
-      isInGeofence = true;
     }
 
-    if (verification.gpsCheck) {
+    if (verification.wifiIpCheck && !verification.gpsCheck && !ipMatchedBranch) {
+      await db.insert(attendanceAuditLogs).values({
+        orgId: orgId || null,
+        actorId: userId,
+        targetUserId: userId,
+        action: "WIFI_IP_BLOCKED",
+        severity: "warning",
+        comment: `Check-out blocked outside allowed office Wi-Fi IP (${clientIp || "unknown"})`,
+        metadata: JSON.stringify({
+          punchType: "check_out",
+          clientIp,
+          deviceId: body.deviceId || null,
+        }),
+      });
+      return reply.status(403).send({
+        statusCode: 403,
+        error: "Forbidden",
+        clientIp,
+        message: hasConfiguredIps
+          ? `Office Wi-Fi required. Please connect to your office Wi-Fi to check out. (Detected IP: ${clientIp || "unknown"})`
+          : `Office Wi-Fi IP check is enabled, but no office Wi-Fi IP is configured yet. Ask HR/Admin to add your office IP (${clientIp || "unknown"}) in Office Locations.`,
+      });
+    }
+
+    if (verification.gpsCheck && !ipMatchedBranch) {
       if (body.isMockLocation) {
         await db.insert(attendanceAuditLogs).values({
           orgId: orgId || null,
@@ -1360,20 +1378,8 @@ export const attendanceRoutes: FastifyPluginAsync = async (
         });
       }
 
-      const branches = orgId
-        ? await db
-            .select()
-            .from(officeLocations)
-            .where(
-              and(
-                eq(officeLocations.orgId, orgId),
-                eq(officeLocations.isActive, true),
-              ),
-            )
-        : [];
-
-      if (branches.length > 0 && body.latitude && body.longitude) {
-        for (const branch of branches) {
+      if (branchesForCheck.length > 0 && body.latitude && body.longitude) {
+        for (const branch of branchesForCheck) {
           const dist = getDistanceInMeters(
             body.latitude,
             body.longitude,
@@ -1395,21 +1401,32 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       }
 
       isInGeofence = matchedBranch !== null;
-
-      if (!isInGeofence && branches.length > 0 && !body.isRemoteConfirmed) {
+      if (isInGeofence && matchedBranch) {
+        verifiedMethod = "gps";
+        const distLabel = Number.isFinite(nearestDistance) ? `${nearestDistance}m from ` : "";
+        verificationMessage = `Verified via GPS location (${distLabel}${matchedBranch.name}).`;
+      } else if (branchesForCheck.length > 0 && !body.isRemoteConfirmed) {
         const nearestName = nearestBranch?.name || "the office";
-        const distanceDisplay =
-          nearestDistance < 1000
+        const distanceDisplay = Number.isFinite(nearestDistance)
+          ? nearestDistance < 1000
             ? `${nearestDistance}m`
-            : `${(nearestDistance / 1000).toFixed(1)}km`;
+            : `${(nearestDistance / 1000).toFixed(1)}km`
+          : "unknown distance";
+        const msg = verification.wifiIpCheck
+          ? `Not connected to office Wi-Fi IP (${clientIp || "unknown"}) and outside GPS range (Nearest: ${nearestName}, ${distanceDisplay} away). Connect to office Wi-Fi or move within range.`
+          : `You are not within range of any office (Nearest: ${nearestName}, ${distanceDisplay} away). Do you want to submit a Remote Check-Out?`;
 
         return reply.send({
           requiresRemoteConfirmation: true,
           nearestBranchName: nearestName,
           nearestBranchId: nearestBranch?.id,
-          distanceMeters: nearestDistance,
-          message: `You are not within range of any office (Nearest: ${nearestName}, ${distanceDisplay} away). Do you want to submit a Remote Check-Out?`,
+          distanceMeters: Number.isFinite(nearestDistance) ? nearestDistance : null,
+          clientIp,
+          message: msg,
         });
+      } else if (!isInGeofence) {
+        verifiedMethod = "remote";
+        verificationMessage = "Remote / outsite check-out recorded.";
       }
     }
 
