@@ -269,10 +269,29 @@ export const attendanceRoutes: FastifyPluginAsync = async (
 
   app.get("/my-ip", async (request, reply) => {
     const verification = await getOrgVerificationSettings(request.user.orgId);
+    const ip = normalizeIp(request.ip);
+    let ipMatched = false;
+    let matchedBranchName: string | null = null;
+    if (verification.wifiIpCheck && request.user.orgId) {
+      const branches = await db
+        .select()
+        .from(officeLocations)
+        .where(
+          and(
+            eq(officeLocations.orgId, request.user.orgId),
+            eq(officeLocations.isActive, true),
+          ),
+        );
+      const matched = await findMatchingBranchByIp(ip, branches);
+      ipMatched = Boolean(matched);
+      matchedBranchName = matched?.name ?? null;
+    }
     return reply.send({
-      ip: normalizeIp(request.ip),
+      ip,
       wifiIpCheck: verification.wifiIpCheck,
       gpsCheck: verification.gpsCheck,
+      ipMatched,
+      matchedBranchName,
     });
   });
 
