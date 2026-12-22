@@ -110,6 +110,7 @@ export const leaveRequests = pgTable(
     index("idx_leave_approver_status").on(table.approverId, table.status),
     index("idx_leave_user_applied").on(table.userId, table.appliedOn),
     index("idx_leave_org_status").on(table.orgId, table.status),
+    index("idx_leave_org_status_dates").on(table.orgId, table.status, table.endDate, table.startDate),
     index("idx_leave_org_pending").on(table.orgId, table.appliedOn).where(sql`${table.status} IN ('pending_manager', 'pending_hr')`),
   ]
 );

@@ -320,25 +320,94 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
     });
   });
 
-  // 3. Get current user profile
-  app.get("/me", { preHandler: [authenticate] }, async (request, reply) => {
+  // 3. Get current user profile (supports ?view=session for lean web shell hydration;
+  // default returns full profile for backward-compatible mobile & profile views)
+  const getMeHandler = async (
+    request: FastifyRequest<{ Querystring: { view?: string } }>,
+    reply: FastifyReply,
+  ) => {
     const userId = request.user.userId;
-    const [account] = await db
-      .select({ user: users, branchName: officeLocations.name })
-      .from(users)
-      .leftJoin(
-        officeLocations,
-        and(eq(users.branchId, officeLocations.id), eq(users.orgId, officeLocations.orgId)),
-      )
-      .where(eq(users.id, userId))
-      .limit(1);
+    const isSessionView = request.query?.view === "session";
+
+    if (isSessionView) {
+      const [[account], effective] = await Promise.all([
+        db
+          .select({
+            id: users.id,
+            orgId: users.orgId,
+            branchId: users.branchId,
+            branchName: officeLocations.name,
+            employeeCode: users.employeeCode,
+            name: users.name,
+            email: users.email,
+            avatarUrl: users.avatarUrl,
+            role: users.role,
+            departmentName: users.departmentName,
+            designation: users.designation,
+            mustChangePassword: users.mustChangePassword,
+            gender: users.gender,
+            nrcNumber: users.nrcNumber,
+            ssbNumber: users.ssbNumber,
+          })
+          .from(users)
+          .leftJoin(
+            officeLocations,
+            and(eq(users.branchId, officeLocations.id), eq(users.orgId, officeLocations.orgId)),
+          )
+          .where(eq(users.id, userId))
+          .limit(1),
+        getUserEffectivePermissions(userId, request),
+      ]);
+
+      if (!account) {
+        return reply.status(404).send({ message: "User not found" });
+      }
+
+      const roleCapitalized = formatUserRole(account.role, effective.isOrgAdmin);
+
+      return reply.send({
+        id: account.id,
+        orgId: account.orgId,
+        isOrgAdmin: effective.isOrgAdmin,
+        branchId: account.branchId,
+        branchName: account.branchName,
+        employeeCode: account.employeeCode,
+        fullName: account.name,
+        email: account.email,
+        avatarUrl: account.avatarUrl || undefined,
+        role: roleCapitalized,
+        roleId: effective.roleId,
+        roleIds: effective.roleIds,
+        department: account.departmentName || "General",
+        designation:
+          account.designation ||
+          (roleCapitalized === "Employee" ? "Staff" : roleCapitalized),
+        permissions: effective.permissions,
+        mustChangePassword: account.mustChangePassword,
+        gender: account.gender || undefined,
+        nrcNumber: account.nrcNumber || undefined,
+        ssbNumber: account.ssbNumber || undefined,
+      });
+    }
+
+    const [[account], effective] = await Promise.all([
+      db
+        .select({ user: users, branchName: officeLocations.name })
+        .from(users)
+        .leftJoin(
+          officeLocations,
+          and(eq(users.branchId, officeLocations.id), eq(users.orgId, officeLocations.orgId)),
+        )
+        .where(eq(users.id, userId))
+        .limit(1),
+      getUserEffectivePermissions(userId, request),
+    ]);
     const user = account?.user;
 
     if (!user) {
       return reply.status(404).send({ message: "User not found" });
     }
 
-    const effective = await getUserEffectivePermissions(user.id);
     const roleCapitalized = formatUserRole(user.role, effective.isOrgAdmin);
 
     return reply.send({
@@ -383,7 +452,10 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       allowances: user.allowances || "0.00",
       allowanceBreakdown: user.allowanceBreakdown || undefined,
     });
-  });
+  };
+
+  app.get<{ Querystring: { view?: string } }>("/me", { preHandler: [authenticate] }, getMeHandler);
+  app.get<{ Querystring: { view?: string } }>("/me/profile", { preHandler: [authenticate] }, getMeHandler);
 
   // 3b. Self-Service Profile Update (Phone, Current Address, Profile Photo only)
   app.patch("/me", { preHandler: [authenticate] }, async (request, reply) => {

@@ -103,22 +103,23 @@ export const notificationsRoutes: FastifyPluginAsync = async (app: FastifyInstan
       conditions.push(eq(notifications.isRead, false));
     }
 
-    // High performance total count and unread count
-    const [counts] = await db
-      .select({
-        total: sql<number>`count(*)::int`,
-        unreadCount: sql<number>`count(case when ${notifications.isRead} = false then 1 end)::int`,
-      })
-      .from(notifications)
-      .where(eq(notifications.userId, userId));
-
-    const list = await db
-      .select()
-      .from(notifications)
-      .where(and(...conditions))
-      .orderBy(desc(notifications.createdAt))
-      .limit(limit)
-      .offset(offset);
+    // High performance total/unread counts + page list in parallel
+    const [[counts], list] = await Promise.all([
+      db
+        .select({
+          total: sql<number>`count(*)::int`,
+          unreadCount: sql<number>`count(case when ${notifications.isRead} = false then 1 end)::int`,
+        })
+        .from(notifications)
+        .where(eq(notifications.userId, userId)),
+      db
+        .select()
+        .from(notifications)
+        .where(and(...conditions))
+        .orderBy(desc(notifications.createdAt))
+        .limit(limit)
+        .offset(offset),
+    ]);
 
     return reply.send({
       unreadCount: counts?.unreadCount || 0,

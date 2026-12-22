@@ -101,6 +101,8 @@ export const users = pgTable(
     index("idx_users_name_trgm").using("gin", sql`${table.name} gin_trgm_ops`),
     index("idx_users_email_trgm").using("gin", sql`${table.email} gin_trgm_ops`),
     index("idx_users_code_trgm").using("gin", sql`${table.employeeCode} gin_trgm_ops`),
+    index("idx_users_designation_trgm").using("gin", sql`${table.designation} gin_trgm_ops`),
+    index("idx_users_dept_name_trgm").using("gin", sql`${table.departmentName} gin_trgm_ops`),
   ]
 );
 

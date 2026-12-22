@@ -231,16 +231,21 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       const year = new Date().getFullYear();
       try {
         await db.transaction(async (tx) => {
+          const existingBalances = await tx
+            .select({ id: leaveBalances.id, leaveType: leaveBalances.leaveType })
+            .from(leaveBalances)
+            .where(and(eq(leaveBalances.userId, employee.id), eq(leaveBalances.year, year)));
+          const balanceByLowerType = new Map(
+            existingBalances.map((b) => [b.leaveType.toLowerCase(), b.id]),
+          );
+
           for (const [type, days] of entries) {
             const aliases = type === "Annual" ? ["annual", "earned"] : type === "Sick" ? ["sick", "medical"] : [type.toLowerCase()];
-            const [balance] = await tx.select({ id: leaveBalances.id }).from(leaveBalances).where(
-              and(eq(leaveBalances.userId, employee.id), eq(leaveBalances.year, year),
-                inArray(sql<string>`lower(${leaveBalances.leaveType})`, aliases))
-            ).limit(1);
-            if (balance) {
+            const balanceId = aliases.map((a) => balanceByLowerType.get(a)).find(Boolean);
+            if (balanceId) {
               const [updated] = await tx.update(leaveBalances)
                 .set({ allocatedDays: days.toFixed(2), version: sql`${leaveBalances.version} + 1`, updatedAt: new Date() })
-                .where(and(eq(leaveBalances.id, balance.id),
+                .where(and(eq(leaveBalances.id, balanceId),
                   sql`${leaveBalances.usedDays} + ${leaveBalances.pendingDays} <= ${days} + ${leaveBalances.carriedOverDays}`))
                 .returning({ id: leaveBalances.id });
               if (!updated) throw new Error("ENTITLEMENT_BELOW_RESERVED");
@@ -268,6 +273,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       departmentId?: string;
       branchId?: string;
       scope?: string;
+      view?: string;
       search?: string;
       role?: string;
       limit?: number;
@@ -279,18 +285,20 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       return reply.status(400).send({ message: "User is not associated with an organization" });
     }
 
-    const { departmentId, branchId, scope, search, role } = request.query;
+    const { departmentId, branchId, scope, view, search, role } = request.query;
     const isDirectoryScope = scope === "directory";
+    const isSummaryView = !isDirectoryScope && view === "summary";
     const limit = Math.min(Math.max(1, Number(request.query.limit) || 50), 100);
     const offset = Math.max(0, Number(request.query.offset) || 0);
 
     const conditions = [eq(users.orgId, orgId), eq(users.isOrgAdmin, false)];
 
+    let callerEffective: Awaited<ReturnType<typeof getUserEffectivePermissions>> | null = null;
     if (isDirectoryScope) {
       conditions.push(eq(users.active, true));
     } else {
       // If caller lacks org-wide employee permissions, scope to direct reports
-      const callerEffective = await getUserEffectivePermissions(request.user.userId);
+      callerEffective = await getUserEffectivePermissions(request.user.userId, request);
       const hasOrgScope = hasAnyEffectivePermission(callerEffective, [
         "employees:view_all",
         "employees:manage",
@@ -321,69 +329,70 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       );
     }
 
-    // High performance total count aggregation for accurate pagination metadata
-    const [countResult] = await db
-      .select({ total: sql<number>`count(*)::int` })
-      .from(users)
-      .where(and(...conditions));
+    // Run count aggregation and page query in parallel
+    const [[countResult], employeeList] = await Promise.all([
+      db
+        .select({ total: sql<number>`count(*)::int` })
+        .from(users)
+        .where(and(...conditions)),
+      db
+        .select({
+          id: users.id,
+          employeeCode: users.employeeCode,
+          name: users.name,
+          email: users.email,
+          phone: users.phone,
+          avatarUrl: users.avatarUrl,
+          role: users.role,
+          roleId: users.roleId,
+          isOrgAdmin: users.isOrgAdmin,
+          permissions: users.permissions,
+          departmentId: users.departmentId,
+          departmentName: users.departmentName,
+          branchId: users.branchId,
+          branchName: officeLocations.name,
+          designation: users.designation,
+          orgRank: users.orgRank,
+          managerId: users.managerId,
+          managerName: users.managerName,
+          employmentType: users.employmentType,
+          employmentStatus: users.employmentStatus,
+          startDate: users.startDate,
+          probationEndDate: users.probationEndDate,
+          dateOfBirth: users.dateOfBirth,
+          gender: users.gender,
+          maritalStatus: users.maritalStatus,
+          personalEmail: users.personalEmail,
+          currentAddress: users.currentAddress,
+          emergencyContactName: users.emergencyContactName,
+          emergencyContactRelationship: users.emergencyContactRelationship,
+          emergencyContactPhone: users.emergencyContactPhone,
+          nrcNumber: users.nrcNumber,
+          ssbNumber: users.ssbNumber,
+          bankName: users.bankName,
+          bankAccountHolderName: users.bankAccountHolderName,
+          bankAccountNumber: users.bankAccountNumber,
+          baseSalary: users.baseSalary,
+          allowances: users.allowances,
+          allowanceBreakdown: users.allowanceBreakdown,
+          active: users.active,
+          version: users.version,
+          createdAt: users.createdAt,
+        })
+        .from(users)
+        .leftJoin(officeLocations, eq(users.branchId, officeLocations.id))
+        .where(and(...conditions))
+        .orderBy(users.employeeCode)
+        .limit(limit)
+        .offset(offset),
+    ]);
     const totalCount = countResult?.total || 0;
-
-    const employeeList = await db
-      .select({
-        id: users.id,
-        employeeCode: users.employeeCode,
-        name: users.name,
-        email: users.email,
-        phone: users.phone,
-        avatarUrl: users.avatarUrl,
-        role: users.role,
-        roleId: users.roleId,
-        isOrgAdmin: users.isOrgAdmin,
-        permissions: users.permissions,
-        departmentId: users.departmentId,
-        departmentName: users.departmentName,
-        branchId: users.branchId,
-        branchName: officeLocations.name,
-        designation: users.designation,
-        orgRank: users.orgRank,
-        managerId: users.managerId,
-        managerName: users.managerName,
-        employmentType: users.employmentType,
-        employmentStatus: users.employmentStatus,
-        startDate: users.startDate,
-        probationEndDate: users.probationEndDate,
-        dateOfBirth: users.dateOfBirth,
-        gender: users.gender,
-        maritalStatus: users.maritalStatus,
-        personalEmail: users.personalEmail,
-        currentAddress: users.currentAddress,
-        emergencyContactName: users.emergencyContactName,
-        emergencyContactRelationship: users.emergencyContactRelationship,
-        emergencyContactPhone: users.emergencyContactPhone,
-        nrcNumber: users.nrcNumber,
-        ssbNumber: users.ssbNumber,
-        bankName: users.bankName,
-        bankAccountHolderName: users.bankAccountHolderName,
-        bankAccountNumber: users.bankAccountNumber,
-        baseSalary: users.baseSalary,
-        allowances: users.allowances,
-        allowanceBreakdown: users.allowanceBreakdown,
-        active: users.active,
-        version: users.version,
-        createdAt: users.createdAt,
-      })
-      .from(users)
-      .leftJoin(officeLocations, eq(users.branchId, officeLocations.id))
-      .where(and(...conditions))
-      .orderBy(users.employeeCode)
-      .limit(limit)
-      .offset(offset);
 
     // Directory visibility does not grant access to individual attendance or leave.
     // Restrict the batch to the current page and to employees this caller may inspect.
     const effective = isDirectoryScope
-      ? await getUserEffectivePermissions(request.user.userId)
-      : null;
+      ? await getUserEffectivePermissions(request.user.userId, request)
+      : callerEffective;
     const callerRole = effective?.role?.toLowerCase();
     const canViewPresence = effective &&
       effective.permissions.includes("attendance:view") &&
@@ -403,7 +412,10 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           .map((emp) => emp.id)
       : [];
     const today = new Date().toISOString().slice(0, 10);
-    const [dayRecords, dayLeaves] = await Promise.all([
+    const empIds = employeeList.map((e) => e.id);
+    const legacyRoleIds = employeeList.map((e) => e.roleId).filter((id): id is string => Boolean(id));
+
+    const [dayRecords, dayLeaves, assignedRoleRows, legacyRankRows] = await Promise.all([
       visiblePresenceIds.length
         ? db.select({
             userId: attendanceRecords.userId,
@@ -430,16 +442,8 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
             inArray(leaveRequests.userId, visiblePresenceIds),
           ))
         : Promise.resolve([]),
-    ]);
-    const attendanceByUser = new Map(dayRecords.map((record) => [record.userId, record]));
-    const leaveByUser = new Map(dayLeaves.map((leave) => [leave.userId, leave]));
-    const visiblePresenceIdSet = new Set(visiblePresenceIds);
-
-    // Batch-fetch multi-role assignments and resolved role permissions for returned employees
-    const empIds = employeeList.map((e) => e.id);
-    const assignedRoleRows =
       empIds.length > 0
-        ? await db
+        ? db
             .select({
               userId: userRoles.userId,
               roleId: roles.id,
@@ -449,23 +453,24 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
             .from(userRoles)
             .innerJoin(roles, eq(userRoles.roleId, roles.id))
             .where(inArray(userRoles.userId, empIds))
-        : [];
-
-    const allAssignedRoleIds = Array.from(new Set(assignedRoleRows.map((r) => r.roleId)));
-    const legacyRoleIds = employeeList.map((e) => e.roleId).filter((id): id is string => Boolean(id));
-    const combinedRoleIdsForPerms = Array.from(new Set([...allAssignedRoleIds, ...legacyRoleIds]));
-
-    const legacyRankRows =
+        : Promise.resolve([]),
       legacyRoleIds.length > 0
-        ? await db
+        ? db
             .select({ id: roles.id, rankLevel: roles.rankLevel })
             .from(roles)
             .where(inArray(roles.id, legacyRoleIds))
-        : [];
+        : Promise.resolve([]),
+    ]);
+    const attendanceByUser = new Map(dayRecords.map((record) => [record.userId, record]));
+    const leaveByUser = new Map(dayLeaves.map((leave) => [leave.userId, leave]));
+    const visiblePresenceIdSet = new Set(visiblePresenceIds);
+
+    const allAssignedRoleIds = Array.from(new Set(assignedRoleRows.map((r) => r.roleId)));
+    const combinedRoleIdsForPerms = Array.from(new Set([...allAssignedRoleIds, ...legacyRoleIds]));
     const legacyRankById = new Map<string, number>(legacyRankRows.map((r) => [r.id, r.rankLevel]));
 
     const rolePermRows =
-      !isDirectoryScope && combinedRoleIdsForPerms.length > 0
+      !isDirectoryScope && !isSummaryView && combinedRoleIdsForPerms.length > 0
         ? await db
             .select({
               roleId: rolePermissions.roleId,
@@ -489,14 +494,14 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       userRolesMap.set(row.userId, list);
     }
 
-    // Salary & sensitive PII redaction
+    // Salary & sensitive PII redaction (reuses request-memoized effective permissions)
     const hasSalaryAccess = isDirectoryScope
       ? false
       : await hasRoleOrPermission(
           request.user.userId,
           ["admin", "hr", "payroll", "finance", "director", "c_level"],
           ["employees:salary:view"],
-          { isJwtOrgAdmin: Boolean(request.user.isOrgAdmin) }
+          { isJwtOrgAdmin: Boolean(request.user.isOrgAdmin), request }
         );
 
     const sanitizedList = employeeList.map((emp) => {
@@ -539,6 +544,41 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       }
 
       const empRoleIds = empRoles.length > 0 ? empRoles.map((r) => r.id) : emp.roleId ? [emp.roleId] : [];
+
+      if (isSummaryView) {
+        return {
+          id: emp.id,
+          employeeCode: emp.employeeCode,
+          name: emp.name,
+          email: emp.email,
+          phone: emp.phone,
+          avatarUrl: emp.avatarUrl,
+          role: emp.role,
+          roleId: empRoleIds[0] ?? null,
+          roleIds: empRoleIds,
+          roles: empRoles.map(({ id, name }) => ({ id, name })),
+          isOrgAdmin: emp.isOrgAdmin,
+          departmentId: emp.departmentId,
+          departmentName: emp.departmentName,
+          branchId: emp.branchId,
+          branchName: emp.branchName,
+          designation: emp.designation,
+          orgRank: emp.orgRank ?? null,
+          rankLevel: computedRankLevel,
+          managerId: emp.managerId,
+          managerName: emp.managerName,
+          employmentType: emp.employmentType,
+          employmentStatus: emp.employmentStatus,
+          startDate: emp.startDate,
+          nrcNumber: emp.nrcNumber,
+          ssbNumber: emp.ssbNumber,
+          ...(hasSalaryAccess ? { baseSalary: emp.baseSalary } : {}),
+          active: emp.active,
+          version: emp.version,
+          createdAt: emp.createdAt,
+        };
+      }
+
       const empPerms = Array.from(
         new Set(empRoleIds.flatMap((rid) => permsByRoleId.get(rid) || []))
       );
@@ -583,136 +623,293 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       return reply.status(400).send({ message: "User is not associated with an organization" });
     }
 
-    const [members, userRoleRows, orgRoles] = await Promise.all([
-      db
-        .select({
-          id: users.id,
-          employeeCode: users.employeeCode,
-          name: users.name,
-          email: users.email,
-          avatarUrl: users.avatarUrl,
-          role: users.role,
-          roleId: users.roleId,
-          isOrgAdmin: users.isOrgAdmin,
-          branchId: users.branchId,
-          departmentId: users.departmentId,
-          departmentName: users.departmentName,
-          designation: users.designation,
-          orgRank: users.orgRank,
-          managerId: users.managerId,
-          managerName: users.managerName,
-          active: users.active,
-        })
-        .from(users)
-        .where(and(eq(users.orgId, orgId), eq(users.active, true), eq(users.isOrgAdmin, false)))
-        .orderBy(users.employeeCode),
-      db
-        .select({
-          userId: userRoles.userId,
-          roleId: roles.id,
-        })
-        .from(userRoles)
-        .innerJoin(roles, eq(userRoles.roleId, roles.id))
-        .where(eq(roles.orgId, orgId)),
-      db
-        .select({ id: roles.id, name: roles.name, rankLevel: roles.rankLevel })
-        .from(roles)
-        .where(eq(roles.orgId, orgId)),
-    ]);
-
-    const orgRoleIds = orgRoles.map((r) => r.id);
-    const rolePermRows =
-      orgRoleIds.length > 0
-        ? await db
+    const payload = await cacheService.getOrSet(
+      `org_chart:${orgId}`,
+      async () => {
+        const [members, userRoleRows, orgRoles, rolePermRows] = await Promise.all([
+          db
+            .select({
+              id: users.id,
+              employeeCode: users.employeeCode,
+              name: users.name,
+              email: users.email,
+              avatarUrl: users.avatarUrl,
+              role: users.role,
+              roleId: users.roleId,
+              isOrgAdmin: users.isOrgAdmin,
+              branchId: users.branchId,
+              departmentId: users.departmentId,
+              departmentName: users.departmentName,
+              designation: users.designation,
+              orgRank: users.orgRank,
+              managerId: users.managerId,
+              managerName: users.managerName,
+              active: users.active,
+            })
+            .from(users)
+            .where(and(eq(users.orgId, orgId), eq(users.active, true), eq(users.isOrgAdmin, false)))
+            .orderBy(users.employeeCode),
+          db
+            .select({
+              userId: userRoles.userId,
+              roleId: roles.id,
+            })
+            .from(userRoles)
+            .innerJoin(roles, eq(userRoles.roleId, roles.id))
+            .where(eq(roles.orgId, orgId)),
+          db
+            .select({ id: roles.id, name: roles.name, rankLevel: roles.rankLevel })
+            .from(roles)
+            .where(eq(roles.orgId, orgId)),
+          db
             .select({
               roleId: rolePermissions.roleId,
               permissionCode: rolePermissions.permissionCode,
             })
             .from(rolePermissions)
-            .where(inArray(rolePermissions.roleId, orgRoleIds))
-        : [];
+            .innerJoin(roles, eq(rolePermissions.roleId, roles.id))
+            .where(eq(roles.orgId, orgId)),
+        ]);
 
-    const permsByRoleId = new Map<string, string[]>();
-    for (const row of rolePermRows) {
-      const list = permsByRoleId.get(row.roleId) ?? [];
-      list.push(row.permissionCode);
-      permsByRoleId.set(row.roleId, list);
-    }
-
-    const roleById = new Map(orgRoles.map((r) => [r.id, r]));
-    const userRoleIdsMap = new Map<string, string[]>();
-    for (const row of userRoleRows) {
-      const list = userRoleIdsMap.get(row.userId) ?? [];
-      list.push(row.roleId);
-      userRoleIdsMap.set(row.userId, list);
-    }
-
-    // Exclude system org_admin accounts from the organization chart
-    const visibleMembers = members.filter(
-      (m) => !m.isOrgAdmin && m.role.toLowerCase() !== "org_admin"
-    );
-
-    const visibleIds = new Set(visibleMembers.map((m) => m.id));
-    const rawManagerMap = new Map<string, string | null>(
-      visibleMembers.map((m) => [
-        m.id,
-        m.managerId && m.managerId !== m.id && visibleIds.has(m.managerId)
-          ? m.managerId
-          : null,
-      ])
-    );
-
-    // Break any legacy reporting cycles so the client always receives a valid forest
-    const safeManagerMap = new Map<string, string | null>();
-    for (const m of visibleMembers) {
-      let curr: string | null = rawManagerMap.get(m.id) ?? null;
-      const visited = new Set<string>([m.id]);
-      let hasCycle = false;
-      while (curr) {
-        if (visited.has(curr)) {
-          hasCycle = true;
-          break;
+        const permsByRoleId = new Map<string, string[]>();
+        for (const row of rolePermRows) {
+          const list = permsByRoleId.get(row.roleId) ?? [];
+          list.push(row.permissionCode);
+          permsByRoleId.set(row.roleId, list);
         }
-        visited.add(curr);
-        curr = rawManagerMap.get(curr) ?? null;
-      }
-      safeManagerMap.set(m.id, hasCycle ? null : (rawManagerMap.get(m.id) ?? null));
-    }
 
-    const enrichedMembers = visibleMembers.map((m) => {
-      const assignedIds = userRoleIdsMap.get(m.id) ?? [];
-      const memberRoleIds =
-        assignedIds.length > 0 ? assignedIds : m.roleId ? [m.roleId] : [];
-      const resolvedRoles = memberRoleIds
-        .map((id) => roleById.get(id))
-        .filter((r): r is { id: string; name: string; rankLevel: number } => Boolean(r))
-        .sort((a, b) => a.rankLevel - b.rankLevel);
+        const roleById = new Map(orgRoles.map((r) => [r.id, r]));
+        const userRoleIdsMap = new Map<string, string[]>();
+        for (const row of userRoleRows) {
+          const list = userRoleIdsMap.get(row.userId) ?? [];
+          list.push(row.roleId);
+          userRoleIdsMap.set(row.userId, list);
+        }
 
-      const primaryRole = resolvedRoles[0] ?? null;
-      const roleRank = primaryRole ? primaryRole.rankLevel : null;
-      const roleName = primaryRole ? primaryRole.name : null;
-      const effectiveRank = m.orgRank ?? roleRank;
-      const permissions = Array.from(
-        new Set(memberRoleIds.flatMap((id) => permsByRoleId.get(id) ?? []))
-      );
-      const safeMgrId = safeManagerMap.get(m.id) ?? null;
+        // Exclude system org_admin accounts from the organization chart
+        const visibleMembers = members.filter(
+          (m) => !m.isOrgAdmin && m.role.toLowerCase() !== "org_admin"
+        );
 
-      return {
-        ...m,
-        managerId: safeMgrId,
-        managerName: safeMgrId ? m.managerName : null,
-        orgRank: m.orgRank ?? null,
-        roleName,
-        rankLevel: effectiveRank,
-        permissions,
-      };
-    });
+        const visibleIds = new Set(visibleMembers.map((m) => m.id));
+        const rawManagerMap = new Map<string, string | null>(
+          visibleMembers.map((m) => [
+            m.id,
+            m.managerId && m.managerId !== m.id && visibleIds.has(m.managerId)
+              ? m.managerId
+              : null,
+          ])
+        );
 
-    return reply.send({
-      count: enrichedMembers.length,
-      employees: enrichedMembers,
-    });
+        // Break any legacy reporting cycles so the client always receives a valid forest
+        const safeManagerMap = new Map<string, string | null>();
+        for (const m of visibleMembers) {
+          let curr: string | null = rawManagerMap.get(m.id) ?? null;
+          const visited = new Set<string>([m.id]);
+          let hasCycle = false;
+          while (curr) {
+            if (visited.has(curr)) {
+              hasCycle = true;
+              break;
+            }
+            visited.add(curr);
+            curr = rawManagerMap.get(curr) ?? null;
+          }
+          safeManagerMap.set(m.id, hasCycle ? null : (rawManagerMap.get(m.id) ?? null));
+        }
+
+        const enrichedMembers = visibleMembers.map((m) => {
+          const assignedIds = userRoleIdsMap.get(m.id) ?? [];
+          const memberRoleIds =
+            assignedIds.length > 0 ? assignedIds : m.roleId ? [m.roleId] : [];
+          const resolvedRoles = memberRoleIds
+            .map((id) => roleById.get(id))
+            .filter((r): r is { id: string; name: string; rankLevel: number } => Boolean(r))
+            .sort((a, b) => a.rankLevel - b.rankLevel);
+
+          const primaryRole = resolvedRoles[0] ?? null;
+          const roleRank = primaryRole ? primaryRole.rankLevel : null;
+          const roleName = primaryRole ? primaryRole.name : null;
+          const effectiveRank = m.orgRank ?? roleRank;
+          const permissions = Array.from(
+            new Set(memberRoleIds.flatMap((id) => permsByRoleId.get(id) ?? []))
+          );
+          const safeMgrId = safeManagerMap.get(m.id) ?? null;
+
+          return {
+            ...m,
+            managerId: safeMgrId,
+            managerName: safeMgrId ? m.managerName : null,
+            orgRank: m.orgRank ?? null,
+            roleName,
+            rankLevel: effectiveRank,
+            permissions,
+          };
+        });
+
+        return {
+          count: enrichedMembers.length,
+          employees: enrichedMembers,
+        };
+      },
+      120,
+    );
+
+    return reply.send(payload);
   });
+
+  // 1c. Get Single Employee Full Detail (PII, emergency contact, bank/salary if permitted, roles & permissions)
+  app.get<{ Params: { id: string } }>(
+    "/:id",
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "User is not associated with an organization" });
+      }
+
+      const targetId = request.params.id;
+      const [[emp], callerEffective] = await Promise.all([
+        db
+          .select({
+            id: users.id,
+            employeeCode: users.employeeCode,
+            name: users.name,
+            email: users.email,
+            phone: users.phone,
+            avatarUrl: users.avatarUrl,
+            role: users.role,
+            roleId: users.roleId,
+            isOrgAdmin: users.isOrgAdmin,
+            permissions: users.permissions,
+            departmentId: users.departmentId,
+            departmentName: users.departmentName,
+            branchId: users.branchId,
+            branchName: officeLocations.name,
+            designation: users.designation,
+            orgRank: users.orgRank,
+            managerId: users.managerId,
+            managerName: users.managerName,
+            employmentType: users.employmentType,
+            employmentStatus: users.employmentStatus,
+            startDate: users.startDate,
+            probationEndDate: users.probationEndDate,
+            dateOfBirth: users.dateOfBirth,
+            gender: users.gender,
+            maritalStatus: users.maritalStatus,
+            personalEmail: users.personalEmail,
+            currentAddress: users.currentAddress,
+            emergencyContactName: users.emergencyContactName,
+            emergencyContactRelationship: users.emergencyContactRelationship,
+            emergencyContactPhone: users.emergencyContactPhone,
+            nrcNumber: users.nrcNumber,
+            ssbNumber: users.ssbNumber,
+            bankName: users.bankName,
+            bankAccountHolderName: users.bankAccountHolderName,
+            bankAccountNumber: users.bankAccountNumber,
+            baseSalary: users.baseSalary,
+            allowances: users.allowances,
+            allowanceBreakdown: users.allowanceBreakdown,
+            active: users.active,
+            version: users.version,
+            createdAt: users.createdAt,
+          })
+          .from(users)
+          .leftJoin(officeLocations, eq(users.branchId, officeLocations.id))
+          .where(and(eq(users.id, targetId), eq(users.orgId, orgId)))
+          .limit(1),
+        getUserEffectivePermissions(request.user.userId, request),
+      ]);
+
+      if (!emp) {
+        return reply.status(404).send({ message: "Employee not found" });
+      }
+
+      const isSelf = emp.id === request.user.userId;
+      const isDirectReport = emp.managerId === request.user.userId;
+      const hasOrgScope = hasAnyEffectivePermission(callerEffective, [
+        "employees:view_all",
+        "employees:manage",
+      ]);
+
+      if (!isSelf && !isDirectReport && !hasOrgScope) {
+        return reply.status(403).send({ message: "Access denied" });
+      }
+
+      const [assignedRoleRows, legacyRoleRows] = await Promise.all([
+        db
+          .select({
+            roleId: roles.id,
+            roleName: roles.name,
+            rankLevel: roles.rankLevel,
+          })
+          .from(userRoles)
+          .innerJoin(roles, eq(userRoles.roleId, roles.id))
+          .where(eq(userRoles.userId, emp.id)),
+        emp.roleId
+          ? db
+              .select({ id: roles.id, rankLevel: roles.rankLevel })
+              .from(roles)
+              .where(eq(roles.id, emp.roleId))
+              .limit(1)
+          : Promise.resolve([]),
+      ]);
+
+      const empRoleIds =
+        assignedRoleRows.length > 0
+          ? assignedRoleRows.map((r) => r.roleId)
+          : emp.roleId
+            ? [emp.roleId]
+            : [];
+
+      const [rolePermRows, hasSalaryAccess] = await Promise.all([
+        empRoleIds.length > 0
+          ? db
+              .select({ permissionCode: rolePermissions.permissionCode })
+              .from(rolePermissions)
+              .where(inArray(rolePermissions.roleId, empRoleIds))
+          : Promise.resolve([]),
+        isSelf
+          ? Promise.resolve(true)
+          : hasRoleOrPermission(
+              request.user.userId,
+              ["admin", "hr", "payroll", "finance", "director", "c_level"],
+              ["employees:salary:view"],
+              { isJwtOrgAdmin: Boolean(request.user.isOrgAdmin), request },
+            ),
+      ]);
+
+      const computedRoleRank =
+        assignedRoleRows.length > 0
+          ? Math.min(...assignedRoleRows.map((r) => r.rankLevel))
+          : legacyRoleRows[0]?.rankLevel ?? null;
+
+      const enriched = {
+        ...emp,
+        orgRank: emp.orgRank ?? null,
+        roleId: empRoleIds[0] ?? null,
+        roleIds: empRoleIds,
+        roles: assignedRoleRows.map(({ roleId, roleName }) => ({ id: roleId, name: roleName })),
+        rankLevel: emp.orgRank ?? computedRoleRank,
+        permissions: Array.from(new Set(rolePermRows.map((rp) => rp.permissionCode))),
+      };
+
+      if (!hasSalaryAccess) {
+        const {
+          baseSalary,
+          allowances,
+          allowanceBreakdown,
+          bankName,
+          bankAccountHolderName,
+          bankAccountNumber,
+          ...rest
+        } = enriched;
+        return reply.send({ employee: rest });
+      }
+
+      return reply.send({ employee: enriched });
+    },
+  );
 
   // 2. Provision New Employee (HR & Admin Only - Web Only)
   app.post<{
@@ -1394,30 +1591,68 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       return reply.status(400).send({ message: "Maximum 500 employees per bulk import batch" });
     }
 
-    const [orgDepts, orgBranches, orgShifts, existingUsers] = await Promise.all([
+    const candidateEmails = Array.from(
+      new Set(
+        rows
+          .map((r) => r.email?.trim().toLowerCase())
+          .filter((v): v is string => Boolean(v)),
+      ),
+    );
+    const candidateCodes = Array.from(
+      new Set(
+        rows
+          .map((r) => r.employeeCode?.trim().toLowerCase())
+          .filter((v): v is string => Boolean(v)),
+      ),
+    );
+
+    const [orgDepts, orgBranches, orgShifts, orgUsers, collidingUsers, orgPolicies] = await Promise.all([
       db.select().from(departments).where(eq(departments.orgId, orgId)),
       db.select().from(officeLocations).where(eq(officeLocations.orgId, orgId)),
       db.select().from(shifts).where(eq(shifts.orgId, orgId)),
-      db.select({ id: users.id, email: users.email, employeeCode: users.employeeCode, name: users.name }).from(users),
+      db
+        .select({ id: users.id, email: users.email, employeeCode: users.employeeCode, name: users.name })
+        .from(users)
+        .where(eq(users.orgId, orgId)),
+      candidateEmails.length > 0 || candidateCodes.length > 0
+        ? db
+            .select({ email: users.email, employeeCode: users.employeeCode })
+            .from(users)
+            .where(
+              or(
+                ...(candidateEmails.length > 0
+                  ? [inArray(sql<string>`lower(${users.email})`, candidateEmails)]
+                  : []),
+                ...(candidateCodes.length > 0
+                  ? [inArray(sql<string>`lower(${users.employeeCode})`, candidateCodes)]
+                  : []),
+              ),
+            )
+        : Promise.resolve([]),
+      db
+        .select({ leaveType: leavePolicies.leaveType, annualEntitlement: leavePolicies.annualEntitlement })
+        .from(leavePolicies)
+        .where(eq(leavePolicies.orgId, orgId)),
     ]);
 
     const deptByName = new Map(orgDepts.map((d) => [d.name.toLowerCase(), d]));
     const branchByName = new Map(orgBranches.map((b) => [b.name.toLowerCase(), b]));
     const shiftByName = new Map(orgShifts.map((s) => [s.name.toLowerCase(), s]));
     const defaultShift = orgShifts.find((s) => s.isDefault) || orgShifts[0];
-    const usedEmails = new Set(existingUsers.map((u) => u.email.toLowerCase()));
-    const usedCodes = new Set(existingUsers.map((u) => u.employeeCode.toLowerCase()));
-    const userByEmail = new Map(existingUsers.map((u) => [u.email.toLowerCase(), u]));
-    const userByCode = new Map(existingUsers.map((u) => [u.employeeCode.toLowerCase(), u]));
+    const usedEmails = new Set([
+      ...orgUsers.map((u) => u.email.toLowerCase()),
+      ...collidingUsers.map((u) => u.email.toLowerCase()),
+    ]);
+    const usedCodes = new Set([
+      ...orgUsers.map((u) => u.employeeCode.toLowerCase()),
+      ...collidingUsers.map((u) => u.employeeCode.toLowerCase()),
+    ]);
+    const userByEmail = new Map(orgUsers.map((u) => [u.email.toLowerCase(), u]));
+    const userByCode = new Map(orgUsers.map((u) => [u.employeeCode.toLowerCase(), u]));
 
     const skipped: Array<{ row: number; email?: string; reason: string }> = [];
     const credentials: Array<{ name: string; email: string; employeeCode: string; tempPassword: string }> = [];
     const currentYear = new Date().getFullYear();
-
-    const orgPolicies = await db
-      .select({ leaveType: leavePolicies.leaveType, annualEntitlement: leavePolicies.annualEntitlement })
-      .from(leavePolicies)
-      .where(eq(leavePolicies.orgId, orgId));
 
     await db.transaction(async (tx) => {
       for (let i = 0; i < rows.length; i++) {

@@ -3,7 +3,6 @@ import {
   eq,
   and,
   or,
-  inArray,
   isNull,
   sql,
   asc,
@@ -632,39 +631,56 @@ const VALID_MODULE_KEYS = new Set(
 );
 
 export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
-  // Ensure default system permissions exist
+  // Ensure default system permissions exist (once per process, not on every GET)
+  let defaultPermissionsSeededPromise: Promise<void> | null = null;
   const ensureDefaultPermissions = async () => {
-    await seedDefaultPermissions(db);
+    if (!defaultPermissionsSeededPromise) {
+      defaultPermissionsSeededPromise = seedDefaultPermissions(db).catch((err) => {
+        defaultPermissionsSeededPromise = null;
+        throw err;
+      });
+    }
+    await defaultPermissionsSeededPromise;
   };
+
+  const PERMISSIONS_CATALOG_CACHE_KEY = "omni:permissions:catalog";
 
   // 1. GET /api/permissions (returns all permissions grouped by module)
   const getPermissionsHandler = async (_request: any, reply: any) => {
-    await ensureDefaultPermissions();
+    const payload = await cacheService.getOrSet(
+      PERMISSIONS_CATALOG_CACHE_KEY,
+      async () => {
+        await ensureDefaultPermissions();
 
-    const allPerms = await db
-      .select()
-      .from(permissions)
-      .orderBy(permissions.module, permissions.code);
+        const allPerms = await db
+          .select()
+          .from(permissions)
+          .orderBy(permissions.module, permissions.code);
 
-    const enriched = allPerms.map((p) => ({
-      ...p,
-      isSystem: BUILT_IN_PERMISSION_CODES.has(p.code),
-    }));
+        const enriched = allPerms.map((p) => ({
+          ...p,
+          isSystem: BUILT_IN_PERMISSION_CODES.has(p.code),
+        }));
 
-    const grouped: Record<string, typeof enriched> = {};
-    for (const p of enriched) {
-      if (!grouped[p.module]) {
-        grouped[p.module] = [];
-      }
-      grouped[p.module].push(p);
-    }
+        const grouped: Record<string, typeof enriched> = {};
+        for (const p of enriched) {
+          if (!grouped[p.module]) {
+            grouped[p.module] = [];
+          }
+          grouped[p.module].push(p);
+        }
 
-    return reply.send({
-      count: enriched.length,
-      permissions: enriched,
-      modules: grouped,
-      grouped,
-    });
+        return {
+          count: enriched.length,
+          permissions: enriched,
+          modules: grouped,
+          grouped,
+        };
+      },
+      300,
+    );
+
+    return reply.send(payload);
   };
 
   app.get(
@@ -743,6 +759,8 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         })
         .returning();
 
+      await cacheService.del(PERMISSIONS_CATALOG_CACHE_KEY);
+
       return reply.status(201).send({
         message: "Custom permission created successfully",
         permission: { ...created, isSystem: false },
@@ -801,7 +819,10 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         await tx.delete(permissions).where(eq(permissions.code, code));
       });
 
-      await cacheService.invalidatePattern("omni:access-rules:*");
+      await Promise.all([
+        cacheService.invalidatePattern("omni:access-rules:*"),
+        cacheService.del(PERMISSIONS_CATALOG_CACHE_KEY),
+      ]);
 
       return reply.send({
         success: true,
@@ -1030,16 +1051,34 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
           .send({ message: "Organization ID is required" });
       }
 
-      // SQL Aggregation First: count distinct users assigned each role via user_roles
-      const userCounts = await db
-        .select({
-          roleId: userRoles.roleId,
-          count: sql<number>`count(distinct ${userRoles.userId})::int`,
-        })
-        .from(userRoles)
-        .innerJoin(users, eq(userRoles.userId, users.id))
-        .where(eq(users.orgId, orgId))
-        .groupBy(userRoles.roleId);
+      // Fetch user counts, org roles, role permissions, and permission catalog in parallel
+      const [userCounts, orgRoles, allRolePerms, allPermissionRows] = await Promise.all([
+        db
+          .select({
+            roleId: userRoles.roleId,
+            count: sql<number>`count(distinct ${userRoles.userId})::int`,
+          })
+          .from(userRoles)
+          .innerJoin(users, eq(userRoles.userId, users.id))
+          .where(eq(users.orgId, orgId))
+          .groupBy(userRoles.roleId),
+        db
+          .select()
+          .from(roles)
+          .where(eq(roles.orgId, orgId))
+          .orderBy(asc(roles.rankLevel), asc(roles.name)),
+        db
+          .select({
+            roleId: rolePermissions.roleId,
+            permissionCode: rolePermissions.permissionCode,
+          })
+          .from(rolePermissions)
+          .innerJoin(roles, eq(rolePermissions.roleId, roles.id))
+          .where(eq(roles.orgId, orgId)),
+        db
+          .select({ code: permissions.code })
+          .from(permissions),
+      ]);
 
       const countMap = new Map<string, number>();
       for (const uc of userCounts) {
@@ -1048,25 +1087,6 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         }
       }
 
-      // Fetch organization roles scoped strictly to this organization, ordered by rankLevel (001 = highest)
-      const orgRoles = await db
-        .select()
-        .from(roles)
-        .where(eq(roles.orgId, orgId))
-        .orderBy(asc(roles.rankLevel), asc(roles.name));
-
-      const roleIds = orgRoles.map((r) => r.id);
-      const allRolePerms =
-        roleIds.length > 0
-          ? await db
-              .select()
-              .from(rolePermissions)
-              .where(inArray(rolePermissions.roleId, roleIds))
-          : [];
-
-      const allPermissionRows = await db
-        .select({ code: permissions.code })
-        .from(permissions);
       const catalogCodes =
         allPermissionRows.length > 0
           ? allPermissionRows.map((p) => p.code)
@@ -1190,6 +1210,8 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
           userCount: 0,
         };
       });
+
+      await cacheService.del(PERMISSIONS_CATALOG_CACHE_KEY);
 
       return reply.status(201).send({
         message: "Role created successfully",

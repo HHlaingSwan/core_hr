@@ -1,8 +1,6 @@
 import { FastifyRequest, FastifyReply } from "fastify";
-import { eq, inArray } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { users } from "../db/schema/users.js";
-import { roles as rolesTable, rolePermissions, userRoles } from "../db/schema/permissions.js";
 import { cacheService } from "../services/cache.service.js";
 
 const USER_PERMS_CACHE_TTL_SECONDS = 300;
@@ -55,22 +53,58 @@ export interface EffectivePermissionsResult {
 /**
  * Resolves a user's combined permissions strictly from their assigned roles
  * in `user_roles` -> `role_permissions` (with fallback to legacy `users.roleId` if unmigrated).
+ * Uses per-request memoization + cacheService (Redis or bounded L1 TTL) and collapses
+ * cold misses into a single SQL query.
  */
-export async function getUserEffectivePermissions(userId: string): Promise<EffectivePermissionsResult> {
+export async function getUserEffectivePermissions(
+  userId: string,
+  request?: FastifyRequest,
+): Promise<EffectivePermissionsResult> {
+  if (request?.effectivePermissions && request.user?.userId === userId) {
+    return request.effectivePermissions;
+  }
+
   const cacheKey = `omni:auth:perms:${userId}`;
   const cached = await cacheService.get<EffectivePermissionsResult>(cacheKey);
-  if (cached) return cached;
-  const [user] = await db
-    .select({
-      role: users.role,
-      roleId: users.roleId,
-      isOrgAdmin: users.isOrgAdmin,
-    })
-    .from(users)
-    .where(eq(users.id, userId))
-    .limit(1);
+  if (cached) {
+    if (request && request.user?.userId === userId) {
+      request.effectivePermissions = cached;
+    }
+    return cached;
+  }
 
-  if (!user) {
+  const rows = await db.execute<{
+    role: string;
+    role_id: string | null;
+    is_org_admin: boolean;
+    role_ids: string[] | null;
+    has_custom_role: boolean | null;
+    permissions: string[] | null;
+  }>(sql`
+    SELECT
+      u.role,
+      u.role_id,
+      u.is_org_admin,
+      coalesce(
+        array_agg(DISTINCT r.id) FILTER (WHERE r.id IS NOT NULL),
+        '{}'::uuid[]
+      ) AS role_ids,
+      coalesce(bool_or(r.is_system_default = false), false) AS has_custom_role,
+      coalesce(
+        array_agg(DISTINCT rp.permission_code) FILTER (WHERE rp.permission_code IS NOT NULL),
+        '{}'::text[]
+      ) AS permissions
+    FROM users u
+    LEFT JOIN user_roles ur ON ur.user_id = u.id
+    LEFT JOIN roles r ON r.id = ur.role_id OR (ur.role_id IS NULL AND r.id = u.role_id)
+    LEFT JOIN role_permissions rp ON rp.role_id = r.id
+    WHERE u.id = ${userId}
+    GROUP BY u.id, u.role, u.role_id, u.is_org_admin
+    LIMIT 1
+  `);
+
+  const row = rows[0];
+  if (!row) {
     return {
       role: "employee",
       roleId: null,
@@ -82,59 +116,27 @@ export async function getUserEffectivePermissions(userId: string): Promise<Effec
     };
   }
 
-  // 1. Fetch all assigned roles from user_roles junction table
-  let assignedRoles = await db
-    .select({
-      roleId: rolesTable.id,
-      isSystemDefault: rolesTable.isSystemDefault,
-    })
-    .from(userRoles)
-    .innerJoin(rolesTable, eq(userRoles.roleId, rolesTable.id))
-    .where(eq(userRoles.userId, userId));
+  const roleIds = Array.isArray(row.role_ids) ? row.role_ids.filter(Boolean) : [];
+  const permissions = Array.isArray(row.permissions) ? row.permissions.filter(Boolean) : [];
+  const isCustomRole = Boolean(row.has_custom_role);
 
-  // Fallback for pre-migration rows that still only have users.roleId set
-  if (assignedRoles.length === 0 && user.roleId) {
-    const legacyRole = await db
-      .select({
-        roleId: rolesTable.id,
-        isSystemDefault: rolesTable.isSystemDefault,
-      })
-      .from(rolesTable)
-      .where(eq(rolesTable.id, user.roleId))
-      .limit(1);
-    assignedRoles = legacyRole;
-  }
-
-  const roleIds = assignedRoles.map((r) => r.roleId);
-  const isCustomRole = assignedRoles.some((r) => !r.isSystemDefault);
-  const permSet = new Set<string>();
-
-  if (roleIds.length > 0) {
-    const rolePerms = await db
-      .select({ permissionCode: rolePermissions.permissionCode })
-      .from(rolePermissions)
-      .where(inArray(rolePermissions.roleId, roleIds));
-
-    for (const rp of rolePerms) {
-      permSet.add(rp.permissionCode);
-    }
-  }
-
-  // Multi-role or custom-role users strictly follow their assigned role permissions
   // Enforce explicit role_permissions whenever the user holds a custom role,
   // multiple roles, or any persisted role_permissions rows.
-  const hasExplicitPolicy = isCustomRole || roleIds.length > 1 || permSet.size > 0;
+  const hasExplicitPolicy = isCustomRole || roleIds.length > 1 || permissions.length > 0;
 
   const result: EffectivePermissionsResult = {
-    role: user.role,
-    roleId: roleIds[0] ?? user.roleId ?? null,
+    role: row.role,
+    roleId: roleIds[0] ?? row.role_id ?? null,
     roleIds,
     isCustomRole,
-    isOrgAdmin: Boolean(user.isOrgAdmin) || user.role === "org_admin",
+    isOrgAdmin: Boolean(row.is_org_admin) || row.role === "org_admin",
     hasExplicitPolicy,
-    permissions: Array.from(permSet),
+    permissions,
   };
   await cacheService.set(cacheKey, result, USER_PERMS_CACHE_TTL_SECONDS);
+  if (request && request.user?.userId === userId) {
+    request.effectivePermissions = result;
+  }
   return result;
 }
 
@@ -152,13 +154,13 @@ export async function hasRoleOrPermission(
   userId: string,
   allowedRoles: string[],
   requiredPermissions: string[],
-  options?: { isJwtOrgAdmin?: boolean }
+  options?: { isJwtOrgAdmin?: boolean; request?: FastifyRequest },
 ): Promise<boolean> {
   if (options?.isJwtOrgAdmin) {
     return true;
   }
 
-  const effective = await getUserEffectivePermissions(userId);
+  const effective = await getUserEffectivePermissions(userId, options?.request);
   if (effective.isOrgAdmin || effective.permissions.includes("*")) {
     return true;
   }
@@ -180,6 +182,12 @@ declare module "@fastify/jwt" {
   interface FastifyJWT {
     payload: JwtPayload;
     user: JwtPayload;
+  }
+}
+
+declare module "fastify" {
+  interface FastifyRequest {
+    effectivePermissions?: EffectivePermissionsResult;
   }
 }
 
@@ -230,6 +238,8 @@ export function authorize(roles: string[]) {
         message: "You do not have permission to access this resource",
       });
     }
+  };
+}
 
 /**
  * Strict Granular Permission Guard:
@@ -237,9 +247,6 @@ export function authorize(roles: string[]) {
  * 1. User is Organization Administrator (isOrgAdmin: true or role: 'org_admin')
  * 2. User's assigned role includes the required permission code
  */
-  };
-}
-
 export function authorizePermission(permissionCodes: string | string[]) {
   const required = Array.isArray(permissionCodes) ? permissionCodes : [permissionCodes];
   return async (request: FastifyRequest, reply: FastifyReply) => {
@@ -256,7 +263,7 @@ export function authorizePermission(permissionCodes: string | string[]) {
       return;
     }
 
-    const effective = await getUserEffectivePermissions(request.user.userId);
+    const effective = await getUserEffectivePermissions(request.user.userId, request);
     if (
       effective.isOrgAdmin ||
       effective.permissions.includes("*") ||
@@ -301,6 +308,7 @@ export function authorizeRoleOrPermission(roles: string[], permissions: string[]
 
     const allowed = await hasRoleOrPermission(request.user.userId, roles, permissions, {
       isJwtOrgAdmin: Boolean(request.user.isOrgAdmin) || request.user.role === "org_admin",
+      request,
     });
 
     if (allowed) {
@@ -314,7 +322,6 @@ export function authorizeRoleOrPermission(roles: string[], permissions: string[]
     });
   };
 }
-
 
 export function hasAnyEffectivePermission(
   effective: { isOrgAdmin: boolean; permissions: string[] },

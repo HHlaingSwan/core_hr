@@ -74,6 +74,7 @@ export const shiftAssignments = pgTable(
   },
   (table) => [
     index("idx_shift_assignments_user").on(table.userId),
+    index("idx_shift_assignments_user_eff").on(table.userId, table.effectiveFrom),
     index("idx_shift_assignments_shift").on(table.shiftId),
   ],
 );
@@ -157,6 +158,9 @@ export const attendanceRecords = pgTable(
     uniqueIndex("idx_attendance_user_date").on(table.userId, table.date),
     index("idx_attendance_org_date").on(table.orgId, table.date),
     index("idx_attendance_branch").on(table.branchId),
+    index("idx_attendance_outsite_pending")
+      .on(table.orgId, table.date)
+      .where(sql`${table.status} = 'remote' AND ${table.approvalStatus} = 'pending'`),
   ],
 );
 

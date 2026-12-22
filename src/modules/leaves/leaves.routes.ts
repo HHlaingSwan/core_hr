@@ -84,7 +84,11 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
     const requests = await db
       .select({
         req: leaveRequests,
-        user: users,
+        user: {
+          id: users.id,
+          name: users.name,
+          employeeCode: users.employeeCode,
+        },
       })
       .from(leaveRequests)
       .innerJoin(users, eq(leaveRequests.userId, users.id))
@@ -124,7 +128,7 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
   app.get("/pending-approvals", async (request, reply) => {
     const { userId, orgId } = request.user;
 
-    const effective = await getUserEffectivePermissions(userId);
+    const effective = await getUserEffectivePermissions(userId, request);
     const isHrOrAdmin = hasAnyEffectivePermission(effective, ["leaves:override"]);
 
     // Waterfall filter:
@@ -145,7 +149,13 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
     const requests = await db
       .select({
         req: leaveRequests,
-        user: users,
+        user: {
+          id: users.id,
+          name: users.name,
+          employeeCode: users.employeeCode,
+          departmentName: users.departmentName,
+          avatarUrl: users.avatarUrl,
+        },
       })
       .from(leaveRequests)
       .innerJoin(users, eq(leaveRequests.userId, users.id))
@@ -234,25 +244,37 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
     const canonicalType = canonicalTypes[normalizedType];
     if (!canonicalType) return reply.status(400).send({ message: "Unknown leave type" });
 
-    const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+    const [[user], orgHolidays, policyMatch] = await Promise.all([
+      db
+        .select({
+          id: users.id,
+          name: users.name,
+          employeeCode: users.employeeCode,
+          branchId: users.branchId,
+          managerId: users.managerId,
+          orgId: users.orgId,
+        })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1),
+      orgId
+        ? db
+            .select({ date: publicHolidays.date, branchId: publicHolidays.branchId })
+            .from(publicHolidays)
+            .where(eq(publicHolidays.orgId, orgId))
+        : Promise.resolve([]),
+      orgId
+        ? db.select().from(leavePolicies).where(eq(leavePolicies.orgId, orgId))
+        : Promise.resolve([]),
+    ]);
     if (!user) {
       return reply.status(404).send({ message: "User not found" });
     }
 
-    // Load statutory public holidays for organization (country/org-wide OR user's branch)
-    const holidays = orgId
-      ? await db
-          .select({ date: publicHolidays.date })
-          .from(publicHolidays)
-          .where(
-            and(
-              eq(publicHolidays.orgId, orgId),
-              user.branchId
-                ? or(isNull(publicHolidays.branchId), eq(publicHolidays.branchId, user.branchId))
-                : isNull(publicHolidays.branchId)
-            )
-          )
-      : [];
+    // Filter statutory public holidays for organization (country/org-wide OR user's branch)
+    const holidays = orgHolidays.filter(
+      (h) => h.branchId === null || (user.branchId !== null && h.branchId === user.branchId),
+    );
     const holidaySet = new Set(holidays.map((h) => h.date));
 
     // Calculate actual deductible working days
@@ -266,10 +288,6 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
 
     // Enforce organization leave policy rules (half-day & medical certificate threshold)
     if (orgId) {
-      const policyMatch = await db
-        .select()
-        .from(leavePolicies)
-        .where(eq(leavePolicies.orgId, orgId));
       const matched = policyMatch.find(
         (p) =>
           canonicalTypes[p.leaveType.toLowerCase()] === canonicalType
