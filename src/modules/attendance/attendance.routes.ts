@@ -1122,7 +1122,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
             : `${(nearestDistance / 1000).toFixed(1)}km`
           : "unknown distance";
         const msg = verification.wifiIpCheck
-          ? `Not connected to office Wi-Fi IP (${clientIp || "unknown"}) and outside GPS range (Nearest: ${nearestName}, ${distanceDisplay} away). Connect to office Wi-Fi or move within range.`
+          ? `You are not in range or office Wi-Fi IP is not connected (Detected IP: ${clientIp || "unknown"}, Nearest: ${nearestName}, ${distanceDisplay} away). Do you want to check in as remote?`
           : `You are not within range of any office (Nearest: ${nearestName}, ${distanceDisplay} away). Do you want to submit a Remote Check-In?`;
 
         return reply.send({
@@ -1144,9 +1144,12 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     const { lateMinutes, isLate, isHalfDay } = evaluateCheckInTiming(now, effectiveShift);
 
     let punchStatus = "present";
-    let locationName = !verification.gpsCheck
-      ? (body.address?.trim() || "Direct Punch (GPS Disabled)")
-      : (matchedBranch?.name || "Office Geofence Verified");
+    let locationName =
+      verifiedMethod === "wifi_ip" && ipMatchedBranch
+        ? `${ipMatchedBranch.name} (Wi-Fi IP: ${clientIp || "matched"})`
+        : !verification.gpsCheck
+          ? (body.address?.trim() || "Direct Punch (GPS Disabled)")
+          : (matchedBranch?.name || "Office Geofence Verified");
     const isOutsideGeofence = !isInGeofence;
     const approvalStatus = isOutsideGeofence ? "pending" : "approved";
 
@@ -1213,7 +1216,11 @@ export const attendanceRoutes: FastifyPluginAsync = async (
       note,
     });
 
-    // 3. Daily Summary Record
+    // 3. Daily Summary Record (store IP for Wi-Fi IP check-in, geofence coords for GPS/remote)
+    const recordLat = verifiedMethod === "wifi_ip" ? null : body.latitude?.toString() ?? null;
+    const recordLng = verifiedMethod === "wifi_ip" ? null : body.longitude?.toString() ?? null;
+    const recordAccuracy = verifiedMethod === "wifi_ip" ? null : body.accuracy?.toString() ?? null;
+    const recordIp = verifiedMethod === "wifi_ip" ? (clientIp || null) : null;
     let record;
     if (existing) {
       const [updated] = await db
@@ -1223,11 +1230,11 @@ export const attendanceRoutes: FastifyPluginAsync = async (
           status: punchStatus,
           approvalStatus,
           lateMinutes,
-          latitude: body.latitude?.toString(),
-          longitude: body.longitude?.toString(),
-          accuracy: body.accuracy?.toString(),
+          latitude: recordLat,
+          longitude: recordLng,
+          accuracy: recordAccuracy,
           deviceId: body.deviceId,
-          ipAddress: clientIp || null,
+          ipAddress: recordIp,
           locationName,
           branchId: matchedBranch?.id || nearestBranch?.id || null,
           source:
@@ -1255,11 +1262,11 @@ export const attendanceRoutes: FastifyPluginAsync = async (
           approvalStatus,
           lateMinutes,
           workMinutes: 0,
-          latitude: body.latitude?.toString(),
-          longitude: body.longitude?.toString(),
-          accuracy: body.accuracy?.toString(),
+          latitude: recordLat,
+          longitude: recordLng,
+          accuracy: recordAccuracy,
           deviceId: body.deviceId,
-          ipAddress: clientIp || null,
+          ipAddress: recordIp,
           locationName,
           source:
             verifiedMethod === "wifi_ip"
@@ -1432,7 +1439,7 @@ export const attendanceRoutes: FastifyPluginAsync = async (
             : `${(nearestDistance / 1000).toFixed(1)}km`
           : "unknown distance";
         const msg = verification.wifiIpCheck
-          ? `Not connected to office Wi-Fi IP (${clientIp || "unknown"}) and outside GPS range (Nearest: ${nearestName}, ${distanceDisplay} away). Connect to office Wi-Fi or move within range.`
+          ? `You are not in range or office Wi-Fi IP is not connected (Detected IP: ${clientIp || "unknown"}, Nearest: ${nearestName}, ${distanceDisplay} away). Do you want to check out as remote?`
           : `You are not within range of any office (Nearest: ${nearestName}, ${distanceDisplay} away). Do you want to submit a Remote Check-Out?`;
 
         return reply.send({
