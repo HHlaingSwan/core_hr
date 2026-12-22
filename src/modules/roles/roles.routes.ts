@@ -47,6 +47,12 @@ export const DEFAULT_PERMISSIONS = [
     module: "employees",
   },
   {
+    code: "employees:reset_password",
+    name: "Reset Employee Passwords",
+    description: "Reset employee account passwords to temporary default and require change on next login",
+    module: "employees",
+  },
+  {
     code: "employees:salary:view",
     name: "View Salary & Compensation",
     description:

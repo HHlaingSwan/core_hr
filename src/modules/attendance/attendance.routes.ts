@@ -2571,6 +2571,92 @@ export const attendanceRoutes: FastifyPluginAsync = async (
     },
   );
 
+  // 13b. Undo / Reset Attendance Day Back to Unset (Admin / HR Only)
+  app.delete<{
+    Body: {
+      userId?: string;
+      date?: string;
+      reason?: string;
+    };
+  }>(
+    "/manual-override",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["attendance:manage"])] },
+    async (request, reply) => {
+      const callerId = request.user.userId;
+      const orgId = request.user.orgId;
+      const body = request.body || {};
+
+      if (!body.userId || !body.date || !body.reason?.trim()) {
+        return reply.status(400).send({
+          message: "userId, date, and a mandatory reason note are required",
+        });
+      }
+
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(body.date)) {
+        return reply.status(400).send({
+          message: "date must be in YYYY-MM-DD format",
+        });
+      }
+
+      const [targetUser] = await db
+        .select({ id: users.id, name: users.name })
+        .from(users)
+        .where(and(eq(users.id, body.userId), orgId ? eq(users.orgId, orgId) : undefined))
+        .limit(1);
+
+      if (!targetUser) {
+        return reply.status(404).send({ message: "Employee not found" });
+      }
+
+      const deletedRecord = await db.transaction(async (tx) => {
+        const [deleted] = await tx
+          .delete(attendanceRecords)
+          .where(
+            and(
+              eq(attendanceRecords.userId, targetUser.id),
+              eq(attendanceRecords.date, body.date!),
+            ),
+          )
+          .returning({
+            id: attendanceRecords.id,
+            clockInTime: attendanceRecords.clockInTime,
+            clockOutTime: attendanceRecords.clockOutTime,
+            status: attendanceRecords.status,
+          });
+
+        // Also clear raw punches for that date in the app timezone
+        await tx
+          .delete(attendancePunches)
+          .where(
+            and(
+              eq(attendancePunches.userId, targetUser.id),
+              sql`(${attendancePunches.punchTime} AT TIME ZONE 'UTC' AT TIME ZONE ${config.appTimezone})::date = ${body.date!}::date`,
+            ),
+          );
+
+        await tx.insert(attendanceAuditLogs).values({
+          orgId: orgId || null,
+          actorId: callerId,
+          targetUserId: targetUser.id,
+          action: "ATTENDANCE_RESET_UNSET",
+          severity: "warning",
+          comment: `HR reset attendance to unset for ${targetUser.name} (${body.date}): ${body.reason!.trim()}`,
+          metadata: JSON.stringify({
+            date: body.date,
+            previousRecord: deleted ?? null,
+          }),
+        });
+
+        return deleted ?? null;
+      });
+
+      return reply.send({
+        message: `Attendance reset to unset for ${targetUser.name} (${body.date})`,
+        deleted: Boolean(deletedRecord),
+      });
+    },
+  );
+
   // 14. Bulk Monthly Attendance Override / Excel Import (Atomic transaction)
   app.post<{
     Body: {

@@ -14,6 +14,7 @@ import { cacheService } from "../../services/cache.service.js";
 import { validateAvatarUrl } from "../../utils/avatar.js";
 import {
   authenticate,
+  authorizePermission,
   authorizeRoleOrPermission,
   getUserEffectivePermissions,
   hasAnyEffectivePermission,
@@ -1563,40 +1564,13 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     Params: { id: string };
   }>(
     "/:id/reset-password",
-    { preHandler: [authenticate] },
+    { preHandler: [authenticate, authorizePermission("employees:reset_password")] },
     async (request, reply) => {
-      const callerId = request.user.userId;
       const orgId = request.user.orgId;
       const { id } = request.params;
 
       if (!orgId) {
         return reply.status(400).send({ message: "Organization ID is required" });
-      }
-
-      // Verify caller is strictly an Organization Admin in DB
-      const [caller] = await db
-        .select({
-          id: users.id,
-          orgId: users.orgId,
-          role: users.role,
-          isOrgAdmin: users.isOrgAdmin,
-        })
-        .from(users)
-        .where(eq(users.id, callerId))
-        .limit(1);
-
-      const isCallerOrgAdmin = Boolean(
-        caller &&
-          caller.orgId === orgId &&
-          (caller.isOrgAdmin || caller.role?.toLowerCase() === "org_admin"),
-      );
-
-      if (!isCallerOrgAdmin) {
-        return reply.status(403).send({
-          statusCode: 403,
-          error: "Forbidden",
-          message: "Only the Organization Admin can reset employee passwords.",
-        });
       }
 
       const [target] = await db
