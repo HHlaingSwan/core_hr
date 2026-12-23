@@ -160,8 +160,7 @@ export const adminRecordsRoutes: FastifyPluginAsync = async (app: FastifyInstanc
           }
         }
         if (searchFilter) {
-          const haystack = `${log.employeeName || ""} ${log.employeeCode || ""} ${log.departmentName || ""} ${log.locationName || ""}`.toLowerCase();
-          if (!haystack.includes(searchFilter)) return false;
+          if (!(log.employeeName || "").toLowerCase().includes(searchFilter)) return false;
         }
         return true;
       });

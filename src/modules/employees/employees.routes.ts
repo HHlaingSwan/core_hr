@@ -453,15 +453,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       conditions.push(eq(users.role, role.toLowerCase()));
     }
     if (search) {
-      conditions.push(
-        or(
-          ilike(users.name, `%${search}%`),
-          ilike(users.email, `%${search}%`),
-          ilike(users.employeeCode, `%${search}%`),
-          ilike(users.designation, `%${search}%`),
-          ilike(users.departmentName, `%${search}%`)
-        )!
-      );
+      conditions.push(ilike(users.name, `%${search}%`));
     }
 
     // Run count aggregation and page query in parallel
