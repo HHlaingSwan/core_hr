@@ -1,30 +1,61 @@
-name: Backend CI
+name: Backend CI (Go v1.1.0)
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/v1.1.0-go"]
   pull_request:
-    branches: [main]
+    branches: [main, "feat/v1.1.0-go"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build-and-test:
+  vet-and-build:
+    name: Format, Vet & Build Go API
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Setup Go
+        uses: actions/setup-go@v5
         with:
-          node-version: 22
-          cache: npm
+          go-version-file: go.mod
+          cache: true
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Check formatting (gofmt)
+        run: |
+          unformatted=$(gofmt -l cmd internal)
+          if [ -n "$unformatted" ]; then
+            echo "The following Go files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
 
-      - name: Build TypeScript
-        run: npm run build
+      - name: Verify dependencies
+        run: go mod verify
 
-      - name: Run unit tests
-        run: npx vitest run tests/auth-middleware.test.ts
+      - name: Static analysis (go vet)
+        run: go vet ./...
+
+      - name: Compile static Go binary
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/core-hr-api ./cmd/api
+
+  docker-check:
+    name: Validate Dev Compose & Build Image
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate backend dev compose.yaml
+        run: docker compose config --quiet
+
+      - name: Build production Docker image
+        run: docker build -t workhub-api:ci .

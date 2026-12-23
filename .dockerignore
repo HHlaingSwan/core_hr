@@ -1,10 +1,12 @@
-node_modules
-dist
+bin/
+*.exe
+uploads/
+logs/
 .env
 .env.*
 !.env.example
-tests
-coverage
 *.log
 .git
 .gitignore
+.agents
+.github

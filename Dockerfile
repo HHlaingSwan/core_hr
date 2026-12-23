@@ -1,52 +1,43 @@
 # ==========================================
-# 1. Builder Stage: Build TypeScript to JavaScript
+# 1. Builder Stage: Compile Static Go Binary
 # ==========================================
-FROM node:22-alpine AS builder
+FROM golang:1.27-alpine AS builder
+
+WORKDIR /src
+
+RUN apk add --no-cache ca-certificates tzdata
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+    go build -trimpath -ldflags="-s -w" -o /out/core-hr-api ./cmd/api
+
+# ==========================================
+# 2. Production Runner Stage: Minimal Non-Root Runtime
+# ==========================================
+FROM alpine:3.21 AS runner
+
+RUN apk add --no-cache ca-certificates tzdata && \
+    addgroup -S workhub && adduser -S -G workhub workhub && \
+    mkdir -p /app/uploads && chown -R workhub:workhub /app
 
 WORKDIR /app
 
-# Copy dependency manifests
-COPY package*.json tsconfig.json ./
-
-# Install all dependencies (including devDependencies for tsc)
-RUN npm ci
-
-# Copy source code and database assets
-COPY src/ ./src/
-
-# Compile TypeScript to dist/
-RUN npm run build
-
-# ==========================================
-# 2. Production Runner Stage: Lightweight Runtime
-# ==========================================
-FROM node:22-alpine AS runner
-
-WORKDIR /app
-
-ENV NODE_ENV=production
+ENV APP_ENV=production
 ENV PORT=5050
 ENV HOST=0.0.0.0
+ENV APP_TIMEZONE=Asia/Yangon
+ENV UPLOADS_DIR=/app/uploads
+ENV AUTO_MIGRATE=true
 
-# Copy dependency manifests
-COPY package*.json ./
+COPY --from=builder /out/core-hr-api /app/core-hr-api
 
-# Install only production dependencies
-RUN npm ci --omit=dev && npm cache clean --force
-
-# Copy compiled files from builder
-COPY --from=builder /app/dist ./dist
-
-# Copy database schema & migration files (needed for Drizzle migrator at startup)
-COPY src/db/ ./src/db/
-COPY drizzle.config.ts tsconfig.json ./
-
-# Ensure daily activity log directory is writable by non-root user
-RUN mkdir -p /app/logs && chown -R node:node /app/logs
-
-# Run container as non-root user
-USER node
+USER workhub
 
 EXPOSE 5050
 
-CMD ["sh", "-c", "node dist/db/migrate.js && ([ -z \"$SUPERADMIN_EMAIL\" ] || [ -z \"$SUPERADMIN_PASSWORD\" ] || node dist/db/seed.js) && node dist/index.js"]
+ENTRYPOINT ["/app/core-hr-api"]
