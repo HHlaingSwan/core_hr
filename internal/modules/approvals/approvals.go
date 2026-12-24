@@ -174,6 +174,7 @@ func (s *Service) ListPending(ctx context.Context, caller *middleware.CallerIden
 						      lower(lb.leave_type) = lower(lr.leave_type)
 						      OR (lower(lr.leave_type) IN ('annual', 'earned') AND lower(lb.leave_type) IN ('annual', 'earned'))
 						      OR (lower(lr.leave_type) IN ('sick', 'medical') AND lower(lb.leave_type) IN ('sick', 'medical'))
+						      OR (lower(lr.leave_type) IN ('study', 'exam') AND lower(lb.leave_type) IN ('study', 'exam'))
 						  )
 						LIMIT 1
 					) AS rem_balance

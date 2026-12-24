@@ -28,22 +28,25 @@ import (
 var canonicalLeaveTypes = map[string]string{
 	"earned":        "Annual",
 	"annual":        "Annual",
-	"medical":       "Sick",
-	"sick":          "Sick",
+	"medical":       "Medical",
+	"sick":          "Medical",
 	"casual":        "Casual",
 	"unpaid":        "Unpaid",
 	"maternity":     "Maternity",
 	"paternity":     "Paternity",
 	"compassionate": "Compassionate",
-	"study":         "Study",
+	"study":         "Exam",
+	"exam":          "Exam",
 }
 
 func leaveTypeAliases(canonical string) []string {
 	switch canonical {
 	case "Annual":
 		return []string{"annual", "earned"}
-	case "Sick":
-		return []string{"sick", "medical"}
+	case "Medical":
+		return []string{"medical", "sick"}
+	case "Exam":
+		return []string{"exam", "study"}
 	default:
 		return []string{strings.ToLower(canonical)}
 	}
@@ -65,6 +68,21 @@ func NewService(pool *pgxpool.Pool, queries *sqlc.Queries, cacheStore *cache.Sto
 	}
 }
 
+func isLeaveTypeAllowedForGender(leaveType string, gender *string) bool {
+	if gender == nil {
+		return true
+	}
+	g := strings.ToLower(strings.TrimSpace(*gender))
+	switch {
+	case g == "male" && strings.EqualFold(leaveType, "Maternity"):
+		return false
+	case g == "female" && strings.EqualFold(leaveType, "Paternity"):
+		return false
+	default:
+		return true
+	}
+}
+
 func balancesCacheKey(userID uuid.UUID) string {
 	return "omni:leaves:balances:" + userID.String()
 }
@@ -78,6 +96,11 @@ func (s *Service) GetMyBalances(ctx context.Context, userID uuid.UUID) ([]LeaveB
 		}
 	}
 
+	var gender *string
+	if err := s.pool.QueryRow(ctx, `SELECT gender FROM users WHERE id = $1`, userID).Scan(&gender); err != nil {
+		return nil, fmt.Errorf("loading user gender: %w", err)
+	}
+
 	rows, err := s.queries.ListEmployeeLeaveBalances(ctx, sqlc.ListEmployeeLeaveBalancesParams{
 		UserID: userID,
 		Year:   int32(s.clock.Now().Year()),
@@ -88,6 +111,9 @@ func (s *Service) GetMyBalances(ctx context.Context, userID uuid.UUID) ([]LeaveB
 
 	out := make([]LeaveBalanceDto, 0, len(rows))
 	for _, r := range rows {
+		if !isLeaveTypeAllowedForGender(r.LeaveType, gender) {
+			continue
+		}
 		avail := max(0.0, r.AllocatedDays+r.CarriedOverDays-r.UsedDays-r.PendingDays)
 		out = append(out, LeaveBalanceDto{
 			LeaveType:       r.LeaveType,
@@ -306,6 +332,7 @@ func (s *Service) CreateRequest(ctx context.Context, caller *middleware.CallerId
 	g, gctx := errgroup.WithContext(ctx)
 	var (
 		userCtx  sqlc.GetUserLeaveRoutingContextRow
+		gender   *string
 		holidays []sqlc.ListOrgHolidaysForRangeRow
 		policies []sqlc.ListOrgLeavePoliciesRow
 	)
@@ -314,6 +341,9 @@ func (s *Service) CreateRequest(ctx context.Context, caller *middleware.CallerId
 		var err error
 		userCtx, err = s.queries.GetUserLeaveRoutingContext(gctx, caller.UserID)
 		return err
+	})
+	g.Go(func() error {
+		return s.pool.QueryRow(gctx, `SELECT gender FROM users WHERE id = $1`, caller.UserID).Scan(&gender)
 	})
 	g.Go(func() error {
 		var err error
@@ -332,6 +362,10 @@ func (s *Service) CreateRequest(ctx context.Context, caller *middleware.CallerId
 
 	if err := g.Wait(); err != nil {
 		return nil, fmt.Errorf("loading leave routing context: %w", err)
+	}
+
+	if !isLeaveTypeAllowedForGender(canonicalType, gender) {
+		return nil, httpx.BadRequest("LEAVE_GENDER_RESTRICTED", fmt.Sprintf("%s leave is not available for your profile", canonicalType))
 	}
 
 	holidaySet := make(map[string]struct{}, len(holidays))
@@ -354,11 +388,11 @@ func (s *Service) CreateRequest(ctx context.Context, caller *middleware.CallerId
 			if in.IsHalfDay && !pol.AllowHalfDay {
 				return nil, httpx.BadRequest("HALF_DAY_NOT_ALLOWED", fmt.Sprintf("Half-day requests are not allowed for %s leave", canonicalType))
 			}
-			if canonicalType == "Sick" && daysCount > float64(pol.MedicalCertThresholdDays) &&
+			if canonicalType == "Medical" && daysCount > float64(pol.MedicalCertThresholdDays) &&
 				(in.AttachmentURL == nil || strings.TrimSpace(*in.AttachmentURL) == "") {
 				return nil, httpx.BadRequest(
 					"MEDICAL_CERT_REQUIRED",
-					fmt.Sprintf("A medical certificate attachment is required for sick leave exceeding %d days", pol.MedicalCertThresholdDays),
+					fmt.Sprintf("A medical certificate attachment is required for medical leave exceeding %d days", pol.MedicalCertThresholdDays),
 				)
 			}
 			break
@@ -656,7 +690,7 @@ func (s *Service) ListPolicies(ctx context.Context, orgID uuid.UUID) ([]LeavePol
 		}{
 			{"Casual", 6},
 			{"Annual", 10},
-			{"Sick", 30},
+			{"Medical", 30},
 			{"Unpaid", 30},
 		}
 		for _, d := range defaults {
@@ -826,16 +860,10 @@ func (s *Service) DeleteHoliday(ctx context.Context, orgID, holidayID uuid.UUID)
 	return &httpx.DeletedIDDto{ID: deleted.String()}, nil
 }
 
-func calculateWorkingDays(start, end time.Time, holidays map[string]struct{}) int {
+func calculateWorkingDays(start, end time.Time, _ map[string]struct{}) int {
 	days := 0
 	for cur := start; !cur.After(end); cur = cur.AddDate(0, 0, 1) {
-		wd := cur.Weekday()
-		if wd == time.Saturday || wd == time.Sunday {
-			continue
-		}
-		if _, isHoliday := holidays[cur.Format(timeutil.DateLayout)]; !isHoliday {
-			days++
-		}
+		days++
 	}
 	return days
 }

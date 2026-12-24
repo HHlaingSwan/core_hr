@@ -32,15 +32,16 @@ const tempPasswordAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23
 
 var allowedLeaveTypes = map[string]string{
 	"casual":        "Casual",
-	"sick":          "Sick",
-	"medical":       "Sick",
+	"sick":          "Medical",
+	"medical":       "Medical",
 	"annual":        "Annual",
 	"earned":        "Annual",
 	"maternity":     "Maternity",
 	"paternity":     "Paternity",
 	"unpaid":        "Unpaid",
 	"compassionate": "Compassionate",
-	"study":         "Study",
+	"study":         "Exam",
+	"exam":          "Exam",
 }
 
 type Service struct {
@@ -1652,7 +1653,7 @@ func resolveInitialLeaveEntitlements(policies []sqlc.ListOrgLeavePoliciesSimpleR
 	if len(policies) == 0 {
 		return []initialLeaveAlloc{
 			{leaveType: "Annual", days: 10},
-			{leaveType: "Sick", days: 30},
+			{leaveType: "Medical", days: 30},
 			{leaveType: "Casual", days: 6},
 			{leaveType: "Unpaid", days: 30},
 		}

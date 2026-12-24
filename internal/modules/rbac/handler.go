@@ -61,7 +61,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Tags:        []string{"RBAC"},
 		Security:    sec,
 	}, func(ctx context.Context, _ *ListPermissionsInput) (*ListPermissionsOutput, error) {
-		if _, err := h.guard.RequireAuthenticated(ctx); err != nil {
+		if _, err := h.guard.Authorize(ctx, nil, []string{"roles:view", "roles:manage"}); err != nil {
 			return nil, err
 		}
 		res, err := h.svc.ListPermissions(ctx)

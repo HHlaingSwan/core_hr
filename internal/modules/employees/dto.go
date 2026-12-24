@@ -390,7 +390,7 @@ type GetLeaveBalancesOutput struct {
 }
 
 type UpdateLeaveBalancesBody struct {
-	Entitlements map[string]float64 `json:"entitlements" doc:"Map of leaveType (Annual, Sick, Casual, Unpaid, etc.) to allocated days"`
+	Entitlements map[string]float64 `json:"entitlements" doc:"Map of leaveType (Annual, Medical, Casual, Unpaid, Exam, etc.) to allocated days"`
 }
 
 type UpdateLeaveBalancesInput struct {
