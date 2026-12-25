@@ -66,22 +66,41 @@ function computeAllowancesTotal(
   return fallback ?? "0.00";
 }
 
+/** Maps an organization role display name to the legacy base role string. */
+function resolveBaseRoleCode(roleName?: string | null, fallback = "employee"): string {
+  if (!roleName) return fallback;
+  const n = roleName.toLowerCase();
+  if (n.includes("director") || n.includes("managing")) return "director";
+  if (n.includes("c-level") || n.includes("executive")) return "c_level";
+  if (n.includes("admin")) return "admin";
+  if (n.includes("hr") || n.includes("human resource")) return "hr";
+  if (n.includes("payroll") || n.includes("finance")) return "payroll";
+  if (n.includes("manager") || n.includes("lead")) return "manager";
+  if (n === "staff" || n.includes("employee") || n.includes("standard")) return "employee";
+  return fallback;
+}
+
 /** Validates and deduplicates role IDs scoped to the caller's organization. */
 async function resolveOrgRoleIds(
   orgId: string,
   roleIds?: string[],
   roleId?: string | null
-): Promise<{ validIds: string[]; invalidCount: number }> {
+): Promise<{ validIds: string[]; invalidCount: number; primaryRoleName: string | null }> {
   const raw = Array.isArray(roleIds) ? roleIds : roleId ? [roleId] : [];
   const uniqueIds = Array.from(new Set(raw.filter(Boolean)));
-  if (uniqueIds.length === 0) return { validIds: [], invalidCount: 0 };
+  if (uniqueIds.length === 0) return { validIds: [], invalidCount: 0, primaryRoleName: null };
 
   const found = await db
-    .select({ id: roles.id })
+    .select({ id: roles.id, name: roles.name, rankLevel: roles.rankLevel })
     .from(roles)
     .where(and(eq(roles.orgId, orgId), inArray(roles.id, uniqueIds)));
   const validIds = found.map((r) => r.id);
-  return { validIds, invalidCount: uniqueIds.length - validIds.length };
+  const sorted = [...found].sort((a, b) => a.rankLevel - b.rankLevel);
+  return {
+    validIds,
+    invalidCount: uniqueIds.length - validIds.length,
+    primaryRoleName: sorted[0]?.name ?? null,
+  };
 }
 
 /** Fetches merged permission codes for a set of role IDs. */
@@ -1286,6 +1305,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
 
     const hasRoleUpdate = body.roleIds !== undefined || body.roleId !== undefined;
     let resolvedRoleIds: string[] = [];
+    let resolvedRoleName: string | null = null;
     if (hasRoleUpdate) {
       const targetOrgId = orgId || existing.orgId;
       if (targetOrgId) {
@@ -1294,8 +1314,16 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           return reply.status(400).send({ message: "One or more selected roles do not belong to your organization." });
         }
         resolvedRoleIds = res.validIds;
+        resolvedRoleName = res.primaryRoleName;
       }
     }
+
+    const nextRole =
+      hasRoleUpdate && resolvedRoleName
+        ? resolveBaseRoleCode(resolvedRoleName, body.role ? body.role.toLowerCase() : existing.role)
+        : body.role
+          ? body.role.toLowerCase()
+          : existing.role;
 
     const updateCondition =
       typeof body.version === "number"
@@ -1309,7 +1337,7 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           name: body.name ?? existing.name,
           email: body.email ?? existing.email,
           phone: body.phone !== undefined ? body.phone : existing.phone,
-          role: body.role ? body.role.toLowerCase() : existing.role,
+          role: nextRole,
           roleId: hasRoleUpdate ? (resolvedRoleIds[0] || null) : existing.roleId,
           permissions: null,
           departmentId: body.departmentId ?? existing.departmentId,

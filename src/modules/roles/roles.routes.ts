@@ -496,10 +496,10 @@ export const DEFAULT_MODULE_ACCESS_RULES: ModuleAccessRuleDefinition[] = [
   },
   {
     moduleKey: "settings",
-    mode: "baseline",
-    requiredPermissions: [],
+    mode: "gated",
+    requiredPermissions: ["roles:manage", "shifts:manage", "employees:manage"],
     matchMode: "any",
-    fallbackRoles: ["manager", "hr", "payroll", "admin", "director", "c_level"],
+    fallbackRoles: [],
   },
   {
     moduleKey: "users",
