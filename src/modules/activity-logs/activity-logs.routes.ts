@@ -20,7 +20,7 @@ const clickEventSchema = z.object({
   resourceType: z.string().trim().max(100).optional(),
   resourceId: z.string().trim().max(120).optional(),
   sensitivity: z.enum(["sensitive", "standard"]).optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   occurredAt: z.string().datetime().optional(),
 });
 

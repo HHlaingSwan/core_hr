@@ -3,26 +3,23 @@ import { validateAvatarUrl } from "../../utils/avatar.js";
 
 export const registerSchema = z.object({
   orgName: z
-    .string({ required_error: "orgName is required", invalid_type_error: "orgName is required" })
+    .string({ error: "orgName is required" })
     .trim()
     .min(1, "orgName is required"),
   orgCode: z
-    .string({ required_error: "orgCode is required", invalid_type_error: "orgCode is required" })
+    .string({ error: "orgCode is required" })
     .trim()
     .min(1, "orgCode is required"),
   adminName: z
-    .string({ required_error: "adminName is required", invalid_type_error: "adminName is required" })
+    .string({ error: "adminName is required" })
     .trim()
     .min(1, "adminName is required"),
   adminEmail: z
-    .string({ required_error: "adminEmail is required", invalid_type_error: "adminEmail is required" })
+    .string({ error: "adminEmail is required" })
     .trim()
     .email("adminEmail must be a valid email address"),
   adminPassword: z
-    .string({
-      required_error: "adminPassword is required",
-      invalid_type_error: "adminPassword is required",
-    })
+    .string({ error: "adminPassword is required" })
     .min(8, "adminPassword must be at least 8 characters"),
   taxId: z.string().trim().optional(),
   phone: z.string().trim().optional(),
@@ -35,13 +32,13 @@ export const registerSchema = z.object({
 
 export const loginSchema = z.object({
   email: z
-    .string({ required_error: "Email is required", invalid_type_error: "Email is required" })
+    .string({ error: "Email is required" })
     .trim()
     .min(1, "Email is required"),
   password: z.string().optional(),
   client: z
     .enum(["web", "mobile"], {
-      errorMap: () => ({ message: "Invalid client platform" }),
+      error: "Invalid client platform",
     })
     .optional(),
 });
@@ -66,19 +63,13 @@ export const updateProfileSchema = z.object({
 export const changePasswordSchema = z.object({
   currentPassword: z.string().optional(),
   newPassword: z
-    .string({
-      required_error: "Password must be at least 8 characters",
-      invalid_type_error: "Password must be at least 8 characters",
-    })
+    .string({ error: "Password must be at least 8 characters" })
     .min(8, "Password must be at least 8 characters"),
 });
 
 export const refreshTokenSchema = z.object({
   refreshToken: z
-    .string({
-      required_error: "Refresh token is required",
-      invalid_type_error: "Refresh token is required",
-    })
+    .string({ error: "Refresh token is required" })
     .min(1, "Refresh token is required"),
 });
 
