@@ -184,7 +184,10 @@ func (s *Service) ListUnified(ctx context.Context, caller *middleware.CallerIden
 				u.email AS actor_email,
 				u.role AS actor_role,
 				l.action,
-				'info'::text AS severity,
+				CASE
+					WHEN l.action IN ('HR_OVERRIDE_APPROVE', 'HR_OVERRIDE_REJECT') THEN 'sensitive'
+					ELSE 'info'
+				END AS severity,
 				'leaves'::text AS module,
 				'leave_request'::text AS resource_type,
 				l.request_id::text AS resource_id,
@@ -210,7 +213,10 @@ func (s *Service) ListUnified(ctx context.Context, caller *middleware.CallerIden
 				u.email AS actor_email,
 				u.role AS actor_role,
 				a.action,
-				COALESCE(a.severity, 'info') AS severity,
+				CASE
+					WHEN a.action = 'MOCK_GPS_BLOCKED' OR COALESCE(a.severity, '') IN ('warning', 'critical') THEN 'warning'
+					ELSE COALESCE(a.severity, 'info')
+				END AS severity,
 				'attendance'::text AS module,
 				'attendance_record'::text AS resource_type,
 				a.target_user_id::text AS resource_id,
@@ -234,24 +240,39 @@ func (s *Service) ListUnified(ctx context.Context, caller *middleware.CallerIden
 				ac.actor_id::text AS actor_id,
 				u.name AS actor_name,
 				COALESCE(ac.actor_email, u.email) AS actor_email,
-				COALESCE(ac.actor_role, u.role) AS actor_role,
+				COALESCE(u.role, ac.actor_role) AS actor_role,
 				ac.action,
-				ac.sensitivity AS severity,
+				CASE
+					WHEN ac.status_code = 403
+						OR ac.action IN ('UNAUTHORIZED_ACCESS_BLOCKED', 'UNAUTHORIZED_ROUTE_BLOCKED', 'ACCESS_DENIED')
+						OR (COALESCE(u.role, ac.actor_role, '') = 'employee' AND ac.action LIKE 'click:%' AND (ac.action LIKE '%permission%' OR ac.action LIKE '%role%' OR ac.action LIKE '%audit%' OR ac.action LIKE '%payroll%' OR ac.action LIKE '%delete%' OR ac.action LIKE '%override%'))
+					THEN 'warning'
+					ELSE ac.sensitivity
+				END AS severity,
 				COALESCE(ac.module, 'system') AS module,
 				ac.resource_type,
 				ac.resource_id,
 				UPPER(COALESCE(ac.module, 'SYSTEM')) AS request_code,
 				NULL::text AS from_status,
-				NULL::text AS to_status,
+				CASE
+					WHEN ac.status_code = 403 OR ac.action IN ('UNAUTHORIZED_ACCESS_BLOCKED', 'UNAUTHORIZED_ROUTE_BLOCKED', 'ACCESS_DENIED') THEN 'BLOCKED (403)'
+					ELSE NULL::text
+				END AS to_status,
 				COALESCE(NULLIF(ac.button_label, ''), ac.action) AS summary,
 				ac.ip_address,
-				ac.metadata::text AS raw_meta,
+				NULL::text AS raw_meta,
 				ac.created_at AS created_at
 			FROM activity_logs ac
 			LEFT JOIN users u ON u.id = ac.actor_id
-			WHERE COALESCE(ac.http_method, 'POST') NOT IN ('GET', 'HEAD', 'OPTIONS')
-			  AND ac.action NOT LIKE 'GET %'
-			  AND ac.action NOT LIKE 'HEAD %'
+			WHERE (
+				ac.status_code = 403
+				OR ac.action IN ('UNAUTHORIZED_ACCESS_BLOCKED', 'UNAUTHORIZED_ROUTE_BLOCKED', 'ACCESS_DENIED')
+				OR (
+					COALESCE(ac.http_method, 'POST') NOT IN ('GET', 'HEAD', 'OPTIONS')
+					AND ac.action NOT LIKE 'GET %'
+					AND ac.action NOT LIKE 'HEAD %'
+				)
+			)
 		)`
 
 	args := make([]any, 0, 6)
@@ -443,6 +464,38 @@ func (r *auditStatusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
+func describeRestrictedAPITarget(cleanPath, method string) string {
+	switch {
+	case strings.HasPrefix(cleanPath, "/api/v1/audit-logs"):
+		return "System Audit Logs (restricted to HR & Organization Admin)"
+	case strings.HasPrefix(cleanPath, "/api/v1/roles") || strings.HasPrefix(cleanPath, "/api/v1/access-rules"):
+		return "Roles & Permissions configuration (restricted to Organization Admin)"
+	case strings.HasPrefix(cleanPath, "/api/v1/payroll"):
+		return "Payroll & Compensation records (restricted to HR, Finance & Organization Admin)"
+	case strings.HasPrefix(cleanPath, "/api/v1/leaves/records"):
+		return "Organization Leave Records (restricted to HR & Organization Admin)"
+	case strings.HasPrefix(cleanPath, "/api/v1/leaves/policies") || strings.HasPrefix(cleanPath, "/api/v1/leaves/holidays"):
+		return "Organization Leave Policies & Holidays (restricted to HR & Organization Admin)"
+	case strings.HasPrefix(cleanPath, "/api/v1/leaves/") && strings.Contains(cleanPath, "/review"):
+		return "Leave Approval decision (restricted to assigned Line Manager, HR & Organization Admin)"
+	case strings.HasPrefix(cleanPath, "/api/v1/employees"):
+		if method == http.MethodGet {
+			return "Employee Directory / confidential profile data (restricted to HR & Organization Admin)"
+		}
+		return "Employee management / account modification (restricted to HR & Organization Admin)"
+	case strings.HasPrefix(cleanPath, "/api/v1/attendance/records/manual-override") ||
+		strings.HasPrefix(cleanPath, "/api/v1/attendance/records/bulk-override") ||
+		strings.HasPrefix(cleanPath, "/api/v1/branches") ||
+		strings.HasPrefix(cleanPath, "/api/v1/attendance/shifts") ||
+		strings.HasPrefix(cleanPath, "/api/v1/organization/attendance-settings"):
+		return "Attendance administration & overrides (restricted to HR & Organization Admin)"
+	case strings.HasPrefix(cleanPath, "/api/v1/superadmin"):
+		return "Platform Administration (restricted to Platform SuperAdmin)"
+	default:
+		return fmt.Sprintf("restricted endpoint %s %s (insufficient role permissions)", method, cleanPath)
+	}
+}
+
 func describeMutatingAPIAction(method, cleanPath string, statusCode int) (module, action, summary string, ok bool) {
 	trimmed := strings.TrimPrefix(cleanPath, "/api/v1/")
 	seg, _, _ := strings.Cut(trimmed, "/")
@@ -451,7 +504,11 @@ func describeMutatingAPIAction(method, cleanPath string, statusCode int) (module
 	}
 
 	if statusCode == http.StatusForbidden {
-		return seg, "ACCESS_DENIED", fmt.Sprintf("Forbidden %s %s", method, cleanPath), true
+		verb := "modify"
+		if method == http.MethodGet {
+			verb = "view"
+		}
+		return seg, "UNAUTHORIZED_ACCESS_BLOCKED", fmt.Sprintf("Security warning: Unauthorized attempt to %s %s. Request blocked (403).", verb, describeRestrictedAPITarget(cleanPath, method)), true
 	}
 
 	switch {
@@ -518,14 +575,9 @@ func (s *Service) ActivityMiddleware() func(http.Handler) http.Handler {
 			method := strings.ToUpper(r.Method)
 			cleanPath := r.URL.Path
 
-			if method == http.MethodGet ||
-				method == http.MethodHead ||
+			if method == http.MethodHead ||
 				method == http.MethodOptions ||
-				!strings.HasPrefix(cleanPath, "/api/v1/") ||
-				strings.HasPrefix(cleanPath, "/api/v1/audit-logs") ||
-				strings.HasPrefix(cleanPath, "/api/v1/superadmin") ||
-				strings.HasPrefix(cleanPath, "/api/v1/auth/") ||
-				strings.HasPrefix(cleanPath, "/api/v1/notifications") {
+				!strings.HasPrefix(cleanPath, "/api/v1/") {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -534,8 +586,16 @@ func (s *Service) ActivityMiddleware() func(http.Handler) http.Handler {
 			rec := &auditStatusRecorder{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(rec, r)
 
-			if rec.status >= 500 || (rec.status >= 400 && rec.status != http.StatusForbidden) {
-				return
+			// Capture all 403 Forbidden security violations (including GET probes to /api/v1/audit-logs, /api/v1/roles, etc.)
+			if rec.status != http.StatusForbidden {
+				if method == http.MethodGet ||
+					rec.status >= 400 ||
+					strings.HasPrefix(cleanPath, "/api/v1/audit-logs") ||
+					strings.HasPrefix(cleanPath, "/api/v1/superadmin") ||
+					strings.HasPrefix(cleanPath, "/api/v1/auth/") ||
+					strings.HasPrefix(cleanPath, "/api/v1/notifications") {
+					return
+				}
 			}
 
 			mod, action, summary, ok := describeMutatingAPIAction(method, cleanPath, rec.status)
@@ -667,7 +727,7 @@ func NewHandler(svc *Service, guard *middleware.Guard) *Handler {
 
 func (h *Handler) RegisterRoutes(api huma.API) {
 	sec := []map[string][]string{{"bearerAuth": {}}}
-	auditRoles := []string{"superadmin", "admin", "hr", "director", "c_level", "manager"}
+	auditRoles := []string{"superadmin"}
 
 	huma.Register(api, huma.Operation{
 		OperationID: "listAuditLogs",
@@ -677,7 +737,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Tags:        []string{"Audit"},
 		Security:    sec,
 	}, func(ctx context.Context, input *ListAuditLogsInput) (*ListAuditLogsOutput, error) {
-		caller, err := h.guard.Authorize(ctx, auditRoles, []string{"audit:view", "leaves:approve", "leaves:override"})
+		caller, err := h.guard.Authorize(ctx, auditRoles, []string{"audit:view"})
 		if err != nil {
 			return nil, err
 		}

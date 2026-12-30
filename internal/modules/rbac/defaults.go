@@ -71,7 +71,7 @@ var DefaultModuleAccessRules = []ModuleAccessRuleDef{
 	{"payrollQueue", "gated", []string{"payroll:process"}, "any", []string{"payroll", "admin"}},
 	{"reports", "gated", []string{"reports:view", "leaves:approve", "claims:approve", "payroll:process"}, "any", []string{"manager", "hr", "payroll", "admin", "director", "c_level"}},
 	{"alerts", "gated", []string{"announcements:view", "announcements:manage", "notifications:send"}, "any", []string{"manager", "hr", "admin", "director", "c_level"}},
-	{"audit", "gated", []string{"audit:view"}, "any", []string{"superadmin", "admin", "c_level"}},
+	{"audit", "gated", []string{"audit:view"}, "any", []string{"superadmin"}},
 	{"roles", "gated", []string{"roles:view", "roles:manage"}, "any", []string{"admin"}},
 }
 
