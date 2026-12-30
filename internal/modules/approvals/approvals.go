@@ -26,27 +26,51 @@ type PendingCountsDto struct {
 	Claim          int `json:"claim"`
 }
 
+type LeaveQuotaSummaryDto struct {
+	LeaveType     string  `json:"leaveType"`
+	AllocatedDays float64 `json:"allocatedDays"`
+	UsedDays      float64 `json:"usedDays"`
+	PendingDays   float64 `json:"pendingDays"`
+	AvailableDays float64 `json:"availableDays"`
+}
+
+func canonicalApprovalLeaveKey(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "annual", "earned":
+		return "annual"
+	case "sick", "medical":
+		return "medical"
+	case "study", "exam":
+		return "exam"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
 type PendingLeaveItemDto struct {
-	ID                  string    `json:"id"`
-	Code                string    `json:"code"`
-	Version             int32     `json:"version"`
-	EmployeeID          string    `json:"employeeId"`
-	EmployeeName        string    `json:"employeeName"`
-	EmployeeCode        string    `json:"employeeCode"`
-	DepartmentName      string    `json:"departmentName"`
-	AvatarURL           *string   `json:"avatarUrl,omitempty"`
-	LeaveType           string    `json:"leaveType"`
-	StartDate           string    `json:"startDate"`
-	EndDate             string    `json:"endDate"`
-	DaysCount           float64   `json:"daysCount"`
-	RemainingBalance    *float64  `json:"remainingBalance"`
-	IsHalfDay           bool      `json:"isHalfDay"`
-	HalfDayPeriod       *string   `json:"halfDayPeriod,omitempty"`
-	Reason              string    `json:"reason"`
-	ApproverID          *string   `json:"approverId,omitempty"`
-	CanDirectApprove    bool      `json:"canDirectApprove"`
-	IsEmergencyOverride bool      `json:"isEmergencyOverride"`
-	AppliedOn           time.Time `json:"appliedOn"`
+	ID                  string                 `json:"id"`
+	Code                string                 `json:"code"`
+	Version             int32                  `json:"version"`
+	EmployeeID          string                 `json:"employeeId"`
+	EmployeeName        string                 `json:"employeeName"`
+	EmployeeCode        string                 `json:"employeeCode"`
+	DepartmentName      string                 `json:"departmentName"`
+	AvatarURL           *string                `json:"avatarUrl,omitempty"`
+	LeaveType           string                 `json:"leaveType"`
+	StartDate           string                 `json:"startDate"`
+	EndDate             string                 `json:"endDate"`
+	DaysCount           float64                `json:"daysCount"`
+	RemainingBalance    *float64               `json:"remainingBalance"`
+	AllocatedDays       *float64               `json:"allocatedDays,omitempty"`
+	UsedDays            *float64               `json:"usedDays,omitempty"`
+	EmployeeBalances    []LeaveQuotaSummaryDto `json:"employeeBalances,omitempty"`
+	IsHalfDay           bool                   `json:"isHalfDay"`
+	HalfDayPeriod       *string                `json:"halfDayPeriod,omitempty"`
+	Reason              string                 `json:"reason"`
+	ApproverID          *string                `json:"approverId,omitempty"`
+	CanDirectApprove    bool                   `json:"canDirectApprove"`
+	IsEmergencyOverride bool                   `json:"isEmergencyOverride"`
+	AppliedOn           time.Time              `json:"appliedOn"`
 }
 
 type PendingRegularizationItemDto struct {
@@ -126,6 +150,7 @@ func (s *Service) ListPending(ctx context.Context, caller *middleware.CallerIden
 
 	canApproveLeaves := caller.IsOrgAdmin || caller.HasPermission("leaves:approve", "leaves:override")
 	hasLeaveOverride := caller.IsOrgAdmin || caller.HasPermission("leaves:override")
+	canSeeBalanceDetails := caller.IsOrgAdmin || caller.HasPermission("leaves:records", "leaves:override")
 	canApproveAtt := caller.IsOrgAdmin || caller.HasPermission("attendance:approve") ||
 		(!strings.EqualFold(caller.Role, "employee") && caller.HasPermission("attendance:manage"))
 	hasAttOrgScope := caller.IsOrgAdmin || caller.HasPermission("employees:manage") ||
@@ -194,6 +219,8 @@ func (s *Service) ListPending(ctx context.Context, caller *middleware.CallerIden
 			defer rows.Close()
 
 			list := make([]PendingLeaveItemDto, 0, 16)
+			empUUIDSet := make(map[uuid.UUID]struct{})
+			empUUIDs := make([]uuid.UUID, 0, 16)
 			for rows.Next() {
 				var item PendingLeaveItemDto
 				var empID uuid.UUID
@@ -206,6 +233,10 @@ func (s *Service) ListPending(ctx context.Context, caller *middleware.CallerIden
 					return scanErr
 				}
 				item.EmployeeID = empID.String()
+				if _, seen := empUUIDSet[empID]; !seen {
+					empUUIDSet[empID] = struct{}{}
+					empUUIDs = append(empUUIDs, empID)
+				}
 				if appUUID != nil {
 					s := appUUID.String()
 					item.ApproverID = &s
@@ -214,8 +245,72 @@ func (s *Service) ListPending(ctx context.Context, caller *middleware.CallerIden
 				item.IsEmergencyOverride = hasLeaveOverride && !item.CanDirectApprove
 				list = append(list, item)
 			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+
+			if canSeeBalanceDetails && len(empUUIDs) > 0 {
+				const sqlBalances = `
+					SELECT
+						lb.user_id,
+						u.gender,
+						lb.leave_type,
+						(COALESCE(lb.allocated_days, 0) + COALESCE(lb.carried_over_days, 0))::float8 AS total_allocated,
+						COALESCE(lb.used_days, 0)::float8 AS used_days,
+						COALESCE(lb.pending_days, 0)::float8 AS pending_days,
+						GREATEST(0, COALESCE(lb.allocated_days, 0) + COALESCE(lb.carried_over_days, 0) - COALESCE(lb.used_days, 0) - COALESCE(lb.pending_days, 0))::float8 AS available_days
+					FROM leave_balances lb
+					INNER JOIN users u ON u.id = lb.user_id
+					WHERE lb.user_id = ANY($1::uuid[])
+					  AND lb.year = $2
+					ORDER BY lb.leave_type ASC;
+				`
+				bRows, bErr := s.pool.Query(gctx, sqlBalances, empUUIDs, year)
+				if bErr != nil {
+					return fmt.Errorf("loading pending approval employee balances: %w", bErr)
+				}
+				defer bRows.Close()
+
+				byUserAll := make(map[string][]LeaveQuotaSummaryDto, len(empUUIDs))
+				byUserType := make(map[string]LeaveQuotaSummaryDto, len(empUUIDs)*4)
+				for bRows.Next() {
+					var uid uuid.UUID
+					var gender *string
+					var q LeaveQuotaSummaryDto
+					if scanErr := bRows.Scan(&uid, &gender, &q.LeaveType, &q.AllocatedDays, &q.UsedDays, &q.PendingDays, &q.AvailableDays); scanErr != nil {
+						return scanErr
+					}
+					if gender != nil {
+						g := strings.ToLower(strings.TrimSpace(*gender))
+						if (g == "male" && strings.EqualFold(q.LeaveType, "Maternity")) ||
+							(g == "female" && strings.EqualFold(q.LeaveType, "Paternity")) {
+							continue
+						}
+					}
+					uidStr := uid.String()
+					byUserAll[uidStr] = append(byUserAll[uidStr], q)
+					byUserType[uidStr+":"+canonicalApprovalLeaveKey(q.LeaveType)] = q
+				}
+				if err := bRows.Err(); err != nil {
+					return err
+				}
+
+				for i := range list {
+					uidStr := list[i].EmployeeID
+					list[i].EmployeeBalances = byUserAll[uidStr]
+					if matched, ok := byUserType[uidStr+":"+canonicalApprovalLeaveKey(list[i].LeaveType)]; ok {
+						alloc := matched.AllocatedDays
+						used := matched.UsedDays
+						avail := matched.AvailableDays
+						list[i].AllocatedDays = &alloc
+						list[i].UsedDays = &used
+						list[i].RemainingBalance = &avail
+					}
+				}
+			}
+
 			out.Leaves = list
-			return rows.Err()
+			return nil
 		})
 	}
 

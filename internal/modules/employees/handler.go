@@ -330,17 +330,23 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Tags:        []string{"Employees"},
 		Security:    sec,
 	}, func(ctx context.Context, input *GetLeaveBalancesInput) (*GetLeaveBalancesOutput, error) {
-		caller, err := h.guard.Authorize(ctx, manageRoles, []string{"employees:manage", "leaves:override"})
-		if err != nil {
-			return nil, err
-		}
-		orgID, err := caller.RequireOrgID()
+		caller, err := h.guard.RequireAuthenticated(ctx)
 		if err != nil {
 			return nil, err
 		}
 		targetID, err := uuid.Parse(input.ID)
 		if err != nil {
 			return nil, httpx.ValidationError("Invalid employee ID")
+		}
+		if caller.UserID != targetID {
+			caller, err = h.guard.Authorize(ctx, manageRoles, []string{"employees:manage", "leaves:override", "leaves:records"})
+			if err != nil {
+				return nil, err
+			}
+		}
+		orgID, err := caller.RequireOrgID()
+		if err != nil {
+			return nil, err
 		}
 		res, err := h.svc.GetLeaveBalances(ctx, orgID, targetID)
 		if err != nil {

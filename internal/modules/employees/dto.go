@@ -379,6 +379,7 @@ type LeaveBalanceItemDto struct {
 	UsedDays        float64 `json:"usedDays"`
 	PendingDays     float64 `json:"pendingDays"`
 	CarriedOverDays float64 `json:"carriedOverDays"`
+	AvailableDays   float64 `json:"availableDays"`
 }
 
 type GetLeaveBalancesInput struct {

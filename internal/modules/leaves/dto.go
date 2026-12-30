@@ -63,7 +63,56 @@ type LeaveRequestDetailDto struct {
 	LeaveRequestDto
 	CanApprove          bool                `json:"canApprove"`
 	IsEmergencyOverride bool                `json:"isEmergencyOverride"`
+	RemainingBalance    *float64            `json:"remainingBalance,omitempty"`
+	AllocatedDays       *float64            `json:"allocatedDays,omitempty"`
+	UsedDays            *float64            `json:"usedDays,omitempty"`
+	EmployeeBalances    []LeaveBalanceDto   `json:"employeeBalances,omitempty"`
 	AuditTrail          []LeaveAuditStepDto `json:"auditTrail"`
+}
+
+type LeaveRecordItemDto struct {
+	ID               string            `json:"id"`
+	Code             string            `json:"code"`
+	Version          int32             `json:"version"`
+	EmployeeID       string            `json:"employeeId"`
+	EmployeeName     string            `json:"employeeName"`
+	EmployeeCode     string            `json:"employeeCode"`
+	DepartmentName   string            `json:"departmentName"`
+	Designation      *string           `json:"designation,omitempty"`
+	AvatarURL        *string           `json:"avatarUrl,omitempty"`
+	LeaveType        string            `json:"leaveType"`
+	StartDate        string            `json:"startDate"`
+	EndDate          string            `json:"endDate"`
+	DaysCount        float64           `json:"daysCount"`
+	IsHalfDay        bool              `json:"isHalfDay"`
+	HalfDayPeriod    *string           `json:"halfDayPeriod,omitempty"`
+	Reason           string            `json:"reason"`
+	Status           string            `json:"status"`
+	ApproverID       *string           `json:"approverId,omitempty"`
+	ApproverName     *string           `json:"approverName,omitempty"`
+	AppliedOn        time.Time         `json:"appliedOn"`
+	RemainingBalance *float64          `json:"remainingBalance"`
+	AllocatedDays    *float64          `json:"allocatedDays"`
+	UsedDays         *float64          `json:"usedDays"`
+	EmployeeBalances []LeaveBalanceDto `json:"employeeBalances"`
+}
+
+type LeaveRecordsPayloadDto struct {
+	Year    int                  `json:"year"`
+	Records []LeaveRecordItemDto `json:"records"`
+}
+
+type ListLeaveRecordsInput struct {
+	Year       int    `query:"year" minimum:"0" maximum:"2100"`
+	Month      int    `query:"month" minimum:"0" maximum:"12"`
+	Status     string `query:"status" default:"approved"`
+	LeaveType  string `query:"leaveType"`
+	Department string `query:"department"`
+	Search     string `query:"search"`
+}
+
+type ListLeaveRecordsOutput struct {
+	Body httpx.Response[LeaveRecordsPayloadDto]
 }
 
 type ListMyLeavesInput struct {

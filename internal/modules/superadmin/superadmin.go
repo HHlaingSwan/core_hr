@@ -214,7 +214,7 @@ func buildDefaultSystemRoles() []defaultRoleTemplate {
 			Permissions: []string{
 				"employees:view", "employees:manage", "employees:salary:view",
 				"attendance:view", "attendance:manage", "attendance:approve", "shifts:manage",
-				"leaves:view", "leaves:approve", "leaves:override", "payroll:view", "payroll:process",
+				"leaves:view", "leaves:approve", "leaves:override", "leaves:records", "payroll:view", "payroll:process",
 				"claims:view", "announcements:view", "announcements:manage", "reports:view", "audit:view",
 			},
 		},

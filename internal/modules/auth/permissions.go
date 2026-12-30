@@ -31,6 +31,7 @@ var permissionLongToShort = map[string]string{
 	"reports:view":             "p25",
 	"audit:view":               "p26",
 	"notifications:send":       "p27",
+	"leaves:records":           "p28",
 }
 
 var permissionShortToLong = func() map[string]string {

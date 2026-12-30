@@ -1537,8 +1537,24 @@ func (s *Service) ResetPassword(ctx context.Context, orgID, targetID uuid.UUID) 
 	}, nil
 }
 
+func isEmployeeLeaveTypeAllowedForGender(leaveType string, gender *string) bool {
+	if gender == nil {
+		return true
+	}
+	g := strings.ToLower(strings.TrimSpace(*gender))
+	switch {
+	case g == "male" && strings.EqualFold(leaveType, "Maternity"):
+		return false
+	case g == "female" && strings.EqualFold(leaveType, "Paternity"):
+		return false
+	default:
+		return true
+	}
+}
+
 func (s *Service) GetLeaveBalances(ctx context.Context, orgID, targetID uuid.UUID) ([]LeaveBalanceItemDto, error) {
-	if _, err := s.queries.GetEmployeeByID(ctx, sqlc.GetEmployeeByIDParams{ID: targetID, OrgID: &orgID}); err != nil {
+	emp, err := s.queries.GetEmployeeByID(ctx, sqlc.GetEmployeeByIDParams{ID: targetID, OrgID: &orgID})
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, httpx.NotFound("Employee not found")
 		}
@@ -1555,12 +1571,17 @@ func (s *Service) GetLeaveBalances(ctx context.Context, orgID, targetID uuid.UUI
 
 	out := make([]LeaveBalanceItemDto, 0, len(rows))
 	for _, r := range rows {
+		if !isEmployeeLeaveTypeAllowedForGender(r.LeaveType, emp.Gender) {
+			continue
+		}
+		avail := max(0.0, r.AllocatedDays+r.CarriedOverDays-r.UsedDays-r.PendingDays)
 		out = append(out, LeaveBalanceItemDto{
 			LeaveType:       r.LeaveType,
 			AllocatedDays:   r.AllocatedDays,
 			UsedDays:        r.UsedDays,
 			PendingDays:     r.PendingDays,
 			CarriedOverDays: r.CarriedOverDays,
+			AvailableDays:   avail,
 		})
 	}
 	return out, nil

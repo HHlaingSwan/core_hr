@@ -203,6 +203,29 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID: "listLeaveRecords",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/leaves/records",
+		Summary:     "List organization-wide employee leave records and remaining leave quotas",
+		Tags:        []string{"Leaves"},
+		Security:    sec,
+	}, func(ctx context.Context, input *ListLeaveRecordsInput) (*ListLeaveRecordsOutput, error) {
+		caller, err := h.guard.Authorize(ctx, []string{}, []string{"leaves:records"})
+		if err != nil {
+			return nil, err
+		}
+		orgID, err := caller.RequireOrgID()
+		if err != nil {
+			return nil, err
+		}
+		res, err := h.svc.ListRecords(ctx, orgID, input)
+		if err != nil {
+			return nil, httpx.Classify(err)
+		}
+		return &ListLeaveRecordsOutput{Body: httpx.Response[LeaveRecordsPayloadDto]{Data: *res}}, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID: "getLeaveRequest",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/leaves/{id}",

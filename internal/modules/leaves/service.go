@@ -221,15 +221,93 @@ func (s *Service) GetDetail(ctx context.Context, caller *middleware.CallerIdenti
 	isDirectApprover := (row.ApproverID != nil && *row.ApproverID == caller.UserID) ||
 		(row.ManagerID != nil && *row.ManagerID == caller.UserID)
 	hasOverride := caller.IsOrgAdmin || caller.HasPermission("leaves:override")
-	hasOrgView := hasOverride || caller.HasPermission("leaves:approve", "audit:view")
+	canSeeBalanceDetails := hasOverride || caller.HasPermission("leaves:records")
+	hasOrgView := canSeeBalanceDetails || caller.HasPermission("leaves:approve", "audit:view")
 
 	if !isSelf && !isDirectApprover && !hasOrgView {
 		return nil, httpx.Forbidden("You do not have permission to view this leave request")
 	}
 
-	auditRows, err := s.queries.ListLeaveRequestAuditTrail(ctx, requestID)
-	if err != nil {
-		return nil, fmt.Errorf("loading leave audit trail: %w", err)
+	g, gctx := errgroup.WithContext(ctx)
+	var auditRows []sqlc.ListLeaveRequestAuditTrailRow
+	var empBalanceRows []sqlc.ListEmployeeLeaveBalancesRow
+
+	g.Go(func() error {
+		var qErr error
+		auditRows, qErr = s.queries.ListLeaveRequestAuditTrail(gctx, requestID)
+		if qErr != nil {
+			return fmt.Errorf("loading leave audit trail: %w", qErr)
+		}
+		return nil
+	})
+
+	if canSeeBalanceDetails {
+		reqYear := s.clock.Now().Year()
+		if row.StartDate.Valid {
+			reqYear = row.StartDate.Time.Year()
+		}
+		g.Go(func() error {
+			var qErr error
+			empBalanceRows, qErr = s.queries.ListEmployeeLeaveBalances(gctx, sqlc.ListEmployeeLeaveBalancesParams{
+				UserID: row.UserID,
+				Year:   int32(reqYear),
+			})
+			if qErr != nil {
+				return fmt.Errorf("loading employee leave balances: %w", qErr)
+			}
+			return nil
+		})
+	}
+
+	var targetGender *string
+	if canSeeBalanceDetails {
+		g.Go(func() error {
+			_ = s.pool.QueryRow(gctx, `SELECT gender FROM users WHERE id = $1`, row.UserID).Scan(&targetGender)
+			return nil
+		})
+	}
+
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+
+	var remBalance, allocDays, usedDays *float64
+	var empBalances []LeaveBalanceDto
+	if canSeeBalanceDetails {
+		empBalances = make([]LeaveBalanceDto, 0, len(empBalanceRows))
+		reqCanon := canonicalLeaveTypes[strings.ToLower(strings.TrimSpace(row.LeaveType))]
+		if reqCanon == "" {
+			reqCanon = row.LeaveType
+		}
+		for _, b := range empBalanceRows {
+			if !isLeaveTypeAllowedForGender(b.LeaveType, targetGender) {
+				continue
+			}
+			totalAlloc := b.AllocatedDays + b.CarriedOverDays
+			avail := max(0.0, totalAlloc-b.UsedDays-b.PendingDays)
+			item := LeaveBalanceDto{
+				LeaveType:       b.LeaveType,
+				AllocatedDays:   totalAlloc,
+				UsedDays:        b.UsedDays,
+				PendingDays:     b.PendingDays,
+				CarriedOverDays: b.CarriedOverDays,
+				AvailableDays:   avail,
+			}
+			empBalances = append(empBalances, item)
+
+			balCanon := canonicalLeaveTypes[strings.ToLower(strings.TrimSpace(b.LeaveType))]
+			if balCanon == "" {
+				balCanon = b.LeaveType
+			}
+			if strings.EqualFold(balCanon, reqCanon) {
+				rem := avail
+				alloc := totalAlloc
+				used := b.UsedDays
+				remBalance = &rem
+				allocDays = &alloc
+				usedDays = &used
+			}
+		}
 	}
 
 	trail := make([]LeaveAuditStepDto, 0, len(auditRows))
@@ -292,7 +370,261 @@ func (s *Service) GetDetail(ctx context.Context, caller *middleware.CallerIdenti
 		},
 		CanApprove:          canApprove,
 		IsEmergencyOverride: isEmergencyOverride,
+		RemainingBalance:    remBalance,
+		AllocatedDays:       allocDays,
+		UsedDays:            usedDays,
+		EmployeeBalances:    empBalances,
 		AuditTrail:          trail,
+	}, nil
+}
+
+// ListRecords implements GET /api/v1/leaves/records using two set-based queries (zero N+1).
+func (s *Service) ListRecords(ctx context.Context, orgID uuid.UUID, in *ListLeaveRecordsInput) (*LeaveRecordsPayloadDto, error) {
+	targetYear := s.clock.Now().Year()
+	if in != nil && in.Year >= 2000 && in.Year <= 2100 {
+		targetYear = in.Year
+	}
+
+	var rangeStart, rangeEnd time.Time
+	if in != nil && in.Month >= 1 && in.Month <= 12 {
+		rangeStart = time.Date(targetYear, time.Month(in.Month), 1, 0, 0, 0, 0, time.UTC)
+		rangeEnd = rangeStart.AddDate(0, 1, -1)
+	} else {
+		rangeStart = time.Date(targetYear, time.January, 1, 0, 0, 0, 0, time.UTC)
+		rangeEnd = time.Date(targetYear, time.December, 31, 0, 0, 0, 0, time.UTC)
+	}
+
+	statusFilter := "approved"
+	if in != nil && strings.TrimSpace(in.Status) != "" {
+		statusFilter = strings.ToLower(strings.TrimSpace(in.Status))
+	}
+
+	const sqlRecords = `
+		SELECT
+			lr.id,
+			lr.code,
+			lr.version,
+			u.id AS emp_id,
+			u.name AS emp_name,
+			u.employee_code,
+			COALESCE(NULLIF(TRIM(u.department_name), ''), 'General') AS dept_name,
+			u.designation,
+			u.avatar_url,
+			lr.leave_type,
+			to_char(lr.start_date, 'YYYY-MM-DD') AS start_date,
+			to_char(lr.end_date, 'YYYY-MM-DD') AS end_date,
+			COALESCE(lr.days_count, 0)::float8 AS days_count,
+			lr.is_half_day,
+			lr.half_day_period,
+			lr.reason,
+			lr.status,
+			lr.approver_id,
+			mgr.name AS approver_name,
+			lr.applied_on
+		FROM leave_requests lr
+		INNER JOIN users u ON u.id = lr.user_id
+		LEFT JOIN users mgr ON mgr.id = lr.approver_id
+		WHERE lr.org_id = $1
+		  AND lr.status <> 'draft'
+		  AND lr.start_date <= $3::date
+		  AND lr.end_date >= $2::date
+		  AND (
+		      $4::text = 'all'
+		      OR ($4::text = 'approved' AND lr.status = 'approved')
+		      OR ($4::text = 'pending' AND lr.status IN ('pending_manager', 'pending_hr'))
+		      OR ($4::text = 'rejected' AND lr.status IN ('rejected', 'cancelled'))
+		  )
+		ORDER BY lr.start_date DESC, lr.applied_on DESC;
+	`
+
+	rows, err := s.pool.Query(
+		ctx,
+		sqlRecords,
+		orgID,
+		rangeStart.Format("2006-01-02"),
+		rangeEnd.Format("2006-01-02"),
+		statusFilter,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("querying leave records: %w", err)
+	}
+	defer rows.Close()
+
+	type rawRecord struct {
+		item  LeaveRecordItemDto
+		empID uuid.UUID
+	}
+
+	leaveTypeFilter := ""
+	deptFilter := ""
+	searchFilter := ""
+	if in != nil {
+		if lt := strings.ToLower(strings.TrimSpace(in.LeaveType)); lt != "" && lt != "all" {
+			if canon, ok := canonicalLeaveTypes[lt]; ok {
+				leaveTypeFilter = strings.ToLower(canon)
+			} else {
+				leaveTypeFilter = lt
+			}
+		}
+		if dp := strings.ToLower(strings.TrimSpace(in.Department)); dp != "" && dp != "all" {
+			deptFilter = dp
+		}
+		searchFilter = strings.ToLower(strings.TrimSpace(in.Search))
+	}
+
+	collected := make([]rawRecord, 0, 32)
+	empUUIDSet := make(map[uuid.UUID]struct{})
+	empUUIDs := make([]uuid.UUID, 0, 16)
+
+	for rows.Next() {
+		var rec LeaveRecordItemDto
+		var empID uuid.UUID
+		var appUUID *uuid.UUID
+		if scanErr := rows.Scan(
+			&rec.ID,
+			&rec.Code,
+			&rec.Version,
+			&empID,
+			&rec.EmployeeName,
+			&rec.EmployeeCode,
+			&rec.DepartmentName,
+			&rec.Designation,
+			&rec.AvatarURL,
+			&rec.LeaveType,
+			&rec.StartDate,
+			&rec.EndDate,
+			&rec.DaysCount,
+			&rec.IsHalfDay,
+			&rec.HalfDayPeriod,
+			&rec.Reason,
+			&rec.Status,
+			&appUUID,
+			&rec.ApproverName,
+			&rec.AppliedOn,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scanning leave record: %w", scanErr)
+		}
+
+		rec.EmployeeID = empID.String()
+		rec.Status = strings.ToLower(rec.Status)
+		if appUUID != nil {
+			s := appUUID.String()
+			rec.ApproverID = &s
+		}
+
+		if leaveTypeFilter != "" {
+			recCanon := strings.ToLower(rec.LeaveType)
+			if mapped, ok := canonicalLeaveTypes[recCanon]; ok {
+				recCanon = strings.ToLower(mapped)
+			}
+			if recCanon != leaveTypeFilter {
+				continue
+			}
+		}
+		if deptFilter != "" && strings.ToLower(rec.DepartmentName) != deptFilter {
+			continue
+		}
+		if searchFilter != "" {
+			hay := strings.ToLower(rec.EmployeeName + " " + rec.EmployeeCode + " " + rec.DepartmentName + " " + rec.Code)
+			if !strings.Contains(hay, searchFilter) {
+				continue
+			}
+		}
+
+		if _, seen := empUUIDSet[empID]; !seen {
+			empUUIDSet[empID] = struct{}{}
+			empUUIDs = append(empUUIDs, empID)
+		}
+		rec.EmployeeBalances = []LeaveBalanceDto{}
+		collected = append(collected, rawRecord{item: rec, empID: empID})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating leave records: %w", err)
+	}
+
+	byUserAll := make(map[string][]LeaveBalanceDto, len(empUUIDs))
+	byUserType := make(map[string]LeaveBalanceDto, len(empUUIDs)*4)
+
+	if len(empUUIDs) > 0 {
+		const sqlBalances = `
+			SELECT
+				lb.user_id,
+				u.gender,
+				lb.leave_type,
+				(COALESCE(lb.allocated_days, 0) + COALESCE(lb.carried_over_days, 0))::float8 AS total_allocated,
+				COALESCE(lb.used_days, 0)::float8 AS used_days,
+				COALESCE(lb.pending_days, 0)::float8 AS pending_days,
+				COALESCE(lb.carried_over_days, 0)::float8 AS carried_over_days,
+				GREATEST(0, COALESCE(lb.allocated_days, 0) + COALESCE(lb.carried_over_days, 0) - COALESCE(lb.used_days, 0) - COALESCE(lb.pending_days, 0))::float8 AS available_days
+			FROM leave_balances lb
+			INNER JOIN users u ON u.id = lb.user_id
+			WHERE lb.user_id = ANY($1::uuid[])
+			  AND lb.year = $2
+			ORDER BY lb.leave_type ASC;
+		`
+		bRows, bErr := s.pool.Query(ctx, sqlBalances, empUUIDs, targetYear)
+		if bErr != nil {
+			return nil, fmt.Errorf("querying leave record balances: %w", bErr)
+		}
+		defer bRows.Close()
+
+		for bRows.Next() {
+			var uid uuid.UUID
+			var gender *string
+			var b LeaveBalanceDto
+			if scanErr := bRows.Scan(
+				&uid,
+				&gender,
+				&b.LeaveType,
+				&b.AllocatedDays,
+				&b.UsedDays,
+				&b.PendingDays,
+				&b.CarriedOverDays,
+				&b.AvailableDays,
+			); scanErr != nil {
+				return nil, fmt.Errorf("scanning leave record balance: %w", scanErr)
+			}
+			if !isLeaveTypeAllowedForGender(b.LeaveType, gender) {
+				continue
+			}
+			uidStr := uid.String()
+			byUserAll[uidStr] = append(byUserAll[uidStr], b)
+
+			canon := strings.ToLower(strings.TrimSpace(b.LeaveType))
+			if mapped, ok := canonicalLeaveTypes[canon]; ok {
+				canon = strings.ToLower(mapped)
+			}
+			byUserType[uidStr+":"+canon] = b
+		}
+		if err := bRows.Err(); err != nil {
+			return nil, fmt.Errorf("iterating leave record balances: %w", err)
+		}
+	}
+
+	records := make([]LeaveRecordItemDto, 0, len(collected))
+	for _, r := range collected {
+		item := r.item
+		if all, ok := byUserAll[item.EmployeeID]; ok && len(all) > 0 {
+			item.EmployeeBalances = all
+		}
+		canon := strings.ToLower(strings.TrimSpace(item.LeaveType))
+		if mapped, ok := canonicalLeaveTypes[canon]; ok {
+			canon = strings.ToLower(mapped)
+		}
+		if matched, ok := byUserType[item.EmployeeID+":"+canon]; ok {
+			avail := matched.AvailableDays
+			alloc := matched.AllocatedDays
+			used := matched.UsedDays
+			item.RemainingBalance = &avail
+			item.AllocatedDays = &alloc
+			item.UsedDays = &used
+		}
+		records = append(records, item)
+	}
+
+	return &LeaveRecordsPayloadDto{
+		Year:    targetYear,
+		Records: records,
 	}, nil
 }
 
