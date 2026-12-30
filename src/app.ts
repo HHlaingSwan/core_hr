@@ -12,7 +12,10 @@ import { AppError } from "./utils/errors.js";
 import { authRoutes } from "./modules/auth/auth.routes.js";
 import { employeesRoutes } from "./modules/employees/employees.routes.js";
 import { attendanceRoutes } from "./modules/attendance/attendance.routes.js";
-import { leavesRoutes } from "./modules/leaves/leaves.routes.js";
+import {
+  auditLogsRoutes,
+  leavesRoutes,
+} from "./modules/leaves/leaves.routes.js";
 import { payrollRoutes } from "./modules/payroll/payroll.routes.js";
 import { announcementsRoutes } from "./modules/announcements/announcements.routes.js";
 import { platformRoutes } from "./modules/platform/platform.routes.js";
@@ -25,6 +28,7 @@ import { activityLogsRoutes } from "./modules/activity-logs/activity-logs.routes
 import { idempotencyPreHandler, saveIdempotencyRecord } from "./middleware/idempotency.js";
 import {
   classifyActivitySensitivity,
+  describeAuditedApiAction,
   extractModuleFromPath,
   recordActivityLogs,
 } from "./services/activity-log.service.js";
@@ -133,29 +137,57 @@ export function buildApp() {
     const method = request.method.toUpperCase();
     const cleanPath = request.url.split("?")[0];
 
-    // Skip CORS preflight, healthchecks, and recursive activity-log endpoints
+    // Skip read-only GET/HEAD/OPTIONS polling, healthchecks, auth token refresh, and audit/activity-log endpoints
     if (
       method === "OPTIONS" ||
+      method === "HEAD" ||
+      (method === "GET" && !cleanPath.includes("/export")) ||
       cleanPath === "/health" ||
-      cleanPath.startsWith("/api/activity-logs")
+      cleanPath.startsWith("/api/activity-logs") ||
+      cleanPath.startsWith("/api/audit-logs") ||
+      cleanPath.startsWith("/api/leaves/audit-logs") ||
+      cleanPath === "/api/auth/refresh" ||
+      cleanPath === "/api/auth/login" ||
+      cleanPath.startsWith("/api/notifications")
     ) {
       done();
       return;
     }
 
+    // Skip routes that already persist dedicated rows in leave_audit_logs or attendance_audit_logs
+    const routePattern = request.routeOptions?.url || cleanPath;
+    if (
+      routePattern === "/api/leaves" ||
+      routePattern === "/api/leaves/" ||
+      routePattern === "/api/leaves/:id/review" ||
+      cleanPath.startsWith("/api/attendance/punch") ||
+      cleanPath.startsWith("/api/attendance/clock") ||
+      cleanPath.startsWith("/api/attendance/manual-override") ||
+      cleanPath.startsWith("/api/attendance/bulk-override") ||
+      cleanPath.startsWith("/api/attendance/regularize") ||
+      cleanPath.startsWith("/api/attendance/outsite")
+    ) {
+      done();
+      return;
+    }
+
+    if (reply.statusCode >= 500 || (reply.statusCode >= 400 && reply.statusCode !== 403)) {
+      done();
+      return;
+    }
+
     const moduleName = extractModuleFromPath(cleanPath);
-    const sensitivity = classifyActivitySensitivity({
-      action: `${method} ${cleanPath}`,
-      module: moduleName,
-      pagePath: cleanPath,
-    });
+    const derived = describeAuditedApiAction(method, routePattern, cleanPath, reply.statusCode);
+    const sensitivity = derived
+      ? "sensitive"
+      : classifyActivitySensitivity({
+          action: `${method} ${cleanPath}`,
+          module: moduleName,
+          pagePath: cleanPath,
+        });
 
-    // Log sensitive API events only (skip standard requests and polling)
-    const shouldLog = sensitivity === "sensitive";
-
-    if (shouldLog) {
+    if (sensitivity === "sensitive") {
       const actor = (request as { user?: { userId?: string; email?: string; role?: string; orgId?: string } }).user;
-      const routePattern = request.routeOptions?.url || cleanPath;
       const userAgent =
         typeof request.headers["user-agent"] === "string"
           ? request.headers["user-agent"]
@@ -169,7 +201,8 @@ export function buildApp() {
         source: "api_call",
         sensitivity,
         module: moduleName,
-        action: `${method} ${routePattern}`,
+        action: derived?.action ?? `${method} ${routePattern}`,
+        buttonLabel: derived?.summary ?? `${method} ${cleanPath}`,
         pagePath: cleanPath,
         httpMethod: method,
         statusCode: reply.statusCode,
@@ -215,6 +248,7 @@ export function buildApp() {
   app.register(employeesRoutes, { prefix: "/api/employees" });
   app.register(attendanceRoutes, { prefix: "/api/attendance" });
   app.register(leavesRoutes, { prefix: "/api/leaves" });
+  app.register(auditLogsRoutes, { prefix: "/api" });
   app.register(payrollRoutes, { prefix: "/api/payroll" });
   app.register(announcementsRoutes, { prefix: "/api/announcements" });
   app.register(platformRoutes, { prefix: "/api/platform" });

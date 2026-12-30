@@ -3,12 +3,17 @@ import { config } from "./config/index.js";
 import { client } from "./db/index.js";
 import { redis, isRedisAvailable } from "./db/redis.js";
 import { queueService } from "./services/queue.service.js";
+import {
+  startAuditLogRetentionScheduler,
+  stopAuditLogRetentionScheduler,
+} from "./services/activity-log.service.js";
 
 async function main() {
   const app = buildApp();
 
-  // Initialize background push notification BullMQ worker
+  // Initialize background push notification BullMQ worker & daily audit retention sweep
   queueService.startWorker();
+  startAuditLogRetentionScheduler();
 
   let isShuttingDown = false;
   const shutdown = async (signal: string) => {
@@ -17,6 +22,8 @@ async function main() {
 
     app.log.info(`Received ${signal}. Starting graceful shutdown...`);
     let exitCode = 0;
+
+    stopAuditLogRetentionScheduler();
 
     try {
       await app.close();

@@ -29,6 +29,20 @@ function canonicalLeaveTypeKey(raw?: string | null): string {
   return k;
 }
 
+function leaveTypeSqlCandidates(raw?: string | null): string[] | null {
+  const trimmed = (raw || "").trim().toLowerCase();
+  if (!trimmed || trimmed === "all") return null;
+  const canon = canonicalLeaveTypeKey(trimmed);
+  if (canon === "annual") return ["annual", "earned"];
+  if (canon === "medical") return ["sick", "medical"];
+  if (canon === "exam") return ["study", "exam"];
+  return [canon];
+}
+
+function escapeLikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
 interface LeaveBalanceSummaryItem {
   leaveType: string;
   allocatedDays: number;
@@ -94,7 +108,170 @@ function calculateWorkingDays(
   return workingDays;
 }
 
+async function fetchUnifiedTenantAuditLogs(
+  orgId: string,
+  query?: { limit?: number; search?: string }
+) {
+  const rawLimit = Number(query?.limit);
+  const limit =
+    Number.isInteger(rawLimit) && rawLimit >= 1 && rawLimit <= 200
+      ? rawLimit
+      : 100;
+  const searchRaw = query?.search?.trim() || "";
+  const searchPattern = searchRaw ? `%${escapeLikePattern(searchRaw)}%` : "";
+
+  const rows = await db.execute<{
+    id: string;
+    request_id: string | null;
+    request_code: string | null;
+    actor_id: string | null;
+    actor_name: string;
+    actor_role: string;
+    action: string;
+    severity: string;
+    from_status: string | null;
+    to_status: string | null;
+    comment: string | null;
+    created_at: Date | string;
+  }>(sql`
+    WITH unified AS (
+      SELECT
+        l.id::text AS id,
+        l.request_id::text AS request_id,
+        lr.code AS request_code,
+        l.actor_id::text AS actor_id,
+        COALESCE(u.name, 'System Actor') AS actor_name,
+        COALESCE(u.role, 'admin') AS actor_role,
+        l.action AS action,
+        'info'::text AS severity,
+        l.from_status AS from_status,
+        l.to_status AS to_status,
+        COALESCE(NULLIF(l.comment, ''), CONCAT('Leave ', COALESCE(lr.code, ''), ' ', l.action)) AS comment,
+        l.created_at::timestamptz AS created_at
+      FROM leave_audit_logs l
+      LEFT JOIN users u ON u.id = l.actor_id
+      LEFT JOIN leave_requests lr ON lr.id = l.request_id
+      WHERE l.org_id = ${orgId}::uuid
+
+      UNION ALL
+
+      SELECT
+        a.id::text AS id,
+        NULL::text AS request_id,
+        a.action AS request_code,
+        a.actor_id::text AS actor_id,
+        COALESCE(u.name, 'Employee') AS actor_name,
+        COALESCE(u.role, 'employee') AS actor_role,
+        a.action AS action,
+        COALESCE(a.severity, 'info') AS severity,
+        NULL::text AS from_status,
+        CASE WHEN a.action = 'MOCK_GPS_BLOCKED' THEN 'BLOCKED' ELSE NULL END AS to_status,
+        COALESCE(NULLIF(a.comment, ''), CONCAT('Attendance ', a.action, COALESCE(' for ' || tu.name, ''))) AS comment,
+        a.created_at::timestamptz AS created_at
+      FROM attendance_audit_logs a
+      LEFT JOIN users u ON u.id = a.actor_id
+      LEFT JOIN users tu ON tu.id = a.target_user_id
+      WHERE a.org_id = ${orgId}::uuid
+
+      UNION ALL
+
+      SELECT
+        ac.id::text AS id,
+        NULL::text AS request_id,
+        UPPER(COALESCE(ac.module, 'SYSTEM')) AS request_code,
+        ac.actor_id::text AS actor_id,
+        COALESCE(u.name, ac.actor_email, 'System Actor') AS actor_name,
+        COALESCE(ac.actor_role, u.role, 'admin') AS actor_role,
+        ac.action AS action,
+        COALESCE(ac.sensitivity, 'sensitive') AS severity,
+        NULL::text AS from_status,
+        CASE
+          WHEN ac.status_code IS NOT NULL AND ac.status_code >= 400 THEN CONCAT('HTTP ', ac.status_code::text)
+          WHEN ac.module IS NOT NULL THEN UPPER(ac.module)
+          ELSE 'COMPLETED'
+        END AS to_status,
+        COALESCE(NULLIF(ac.button_label, ''), NULLIF(ac.page_path, ''), ac.action) AS comment,
+        ac.created_at::timestamptz AS created_at
+      FROM activity_logs ac
+      LEFT JOIN users u ON u.id = ac.actor_id
+      WHERE ac.org_id = ${orgId}::uuid
+        AND COALESCE(ac.http_method, 'POST') NOT IN ('GET', 'HEAD', 'OPTIONS')
+        AND ac.action NOT LIKE 'GET %'
+        AND ac.action NOT LIKE 'HEAD %'
+    )
+    SELECT
+      id,
+      request_id,
+      request_code,
+      actor_id,
+      actor_name,
+      actor_role,
+      action,
+      severity,
+      from_status,
+      to_status,
+      comment,
+      created_at
+    FROM unified
+    WHERE (
+      ${searchPattern}::text = ''
+      OR actor_name ILIKE ${searchPattern} ESCAPE '\\'
+      OR action ILIKE ${searchPattern} ESCAPE '\\'
+      OR COALESCE(comment, '') ILIKE ${searchPattern} ESCAPE '\\'
+      OR COALESCE(request_code, '') ILIKE ${searchPattern} ESCAPE '\\'
+    )
+    ORDER BY created_at DESC
+    LIMIT ${limit}
+  `);
+
+  const auditLogs = rows.map((r) => ({
+    id: r.id,
+    requestId: r.request_id,
+    requestCode: r.request_code,
+    actorId: r.actor_id,
+    actorName: r.actor_name,
+    actorRole: r.actor_role,
+    action: r.action,
+    severity: r.severity,
+    fromStatus: r.from_status,
+    toStatus: r.to_status,
+    comment: r.comment,
+    timestamp:
+      r.created_at instanceof Date
+        ? r.created_at.toISOString()
+        : new Date(r.created_at).toISOString(),
+  }));
+
+  return {
+    count: auditLogs.length,
+    auditLogs,
+  };
+}
+
+export const auditLogsRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
+  app.get<{ Querystring: { limit?: number; search?: string } }>(
+    "/audit-logs",
+    {
+      preHandler: [
+        authenticate,
+        authorizeRoleOrPermission(
+          ["admin", "manager", "hr", "c_level", "director"],
+          ["audit:view", "leaves:approve", "leaves:override"]
+        ),
+      ],
+    },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "Organization ID is required" });
+      }
+      const payload = await fetchUnifiedTenantAuditLogs(orgId, request.query);
+      return reply.send(payload);
+    }
+  );
+};
 export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
+
   app.addHook("preHandler", authenticate);
 
   // 1. Get user leave balances (Cache-Aside via Redis with 15-min TTL)
@@ -179,8 +356,14 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
     return reply.send(mapped);
   });
 
-  // 3. Get pending approvals (Waterfall: Line Manager views subordinates, HR/Admin views all for Option C override)
-  app.get("/pending-approvals", async (request, reply) => {
+  // 3. Get pending approvals (100% SQL-filtered by status, leaveType, search, and waterfall scope)
+  app.get<{
+    Querystring: {
+      status?: string;
+      leaveType?: string;
+      search?: string;
+    };
+  }>("/pending-approvals", async (request, reply) => {
     const { userId, orgId } = request.user;
 
     const effective = await getUserEffectivePermissions(userId, request);
@@ -189,19 +372,44 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
       effective.isOrgAdmin ||
       hasAnyEffectivePermission(effective, ["leaves:records", "leaves:override"]);
 
-    // Waterfall filter:
-    // 1. Never show own requests in pending approval queue (cannot self-approve)
-    // 2. If HR/Admin, see all pending within organization
-    // 3. If Line Manager, see only direct subordinates where approverId == userId
-    const conditions = [
-      eq(leaveRequests.status, "pending_manager"),
-      ne(leaveRequests.userId, userId),
-    ];
+    const statusParam = (request.query?.status || "pending").trim().toLowerCase();
+    const conditions = [ne(leaveRequests.userId, userId)];
+
+    if (statusParam === "approved") {
+      conditions.push(eq(leaveRequests.status, "approved"));
+    } else if (statusParam === "rejected") {
+      conditions.push(inArray(leaveRequests.status, ["rejected", "cancelled"]));
+    } else if (statusParam === "all") {
+      conditions.push(ne(leaveRequests.status, "draft"));
+    } else {
+      conditions.push(inArray(leaveRequests.status, ["pending_manager", "pending_hr"]));
+    }
+
     if (orgId) {
       conditions.push(eq(leaveRequests.orgId, orgId));
     }
     if (!isHrOrAdmin) {
       conditions.push(eq(leaveRequests.approverId, userId));
+    }
+
+    const typeCandidates = leaveTypeSqlCandidates(request.query?.leaveType);
+    if (typeCandidates) {
+      conditions.push(inArray(sql<string>`lower(${leaveRequests.leaveType})`, typeCandidates));
+    }
+
+    const searchRaw = request.query?.search?.trim();
+    if (searchRaw) {
+      const pattern = `%${escapeLikePattern(searchRaw)}%`;
+      conditions.push(
+        sql`(
+          ${users.name} ILIKE ${pattern} ESCAPE '\\'
+          OR COALESCE(${users.employeeCode}, '') ILIKE ${pattern} ESCAPE '\\'
+          OR COALESCE(NULLIF(TRIM(${users.departmentName}), ''), 'General') ILIKE ${pattern} ESCAPE '\\'
+          OR ${leaveRequests.code} ILIKE ${pattern} ESCAPE '\\'
+          OR ${leaveRequests.leaveType} ILIKE ${pattern} ESCAPE '\\'
+          OR ${leaveRequests.reason} ILIKE ${pattern} ESCAPE '\\'
+        )`
+      );
     }
 
     const requests = await db
@@ -234,6 +442,12 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
 
     const mapped = requests.map(({ req, user }) => {
       const matchedBalance = byUserAndType.get(`${user.id}:${canonicalLeaveTypeKey(req.leaveType)}`);
+      const rowStatus =
+        req.status === "approved"
+          ? "Approved"
+          : req.status === "rejected" || req.status === "cancelled"
+            ? "Rejected"
+            : "Pending";
       return {
         id: req.id,
         code: req.code,
@@ -258,7 +472,7 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
         isHalfDay: req.isHalfDay,
         halfDayPeriod: req.halfDayPeriod || undefined,
         reason: req.reason,
-        status: "Pending",
+        status: rowStatus,
         appliedOn: req.appliedOn.toISOString().split("T")[0],
         approverId: req.approverId,
         canDirectApprove: req.approverId === userId,
@@ -269,7 +483,7 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
     return reply.send(mapped);
   });
 
-  // 3b. Organization Leave Records Ledger (grouped by month on client, single batch query)
+  // 3b. Organization Leave Records Ledger (100% SQL-filtered)
   app.get<{
     Querystring: {
       year?: string;
@@ -291,11 +505,17 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
       }
 
       const now = new Date();
+      const curYear = now.getFullYear();
+      const curMonth = now.getMonth() + 1;
+      const todayIso = `${curYear}-${String(curMonth).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      const curMonthStart = `${curYear}-${String(curMonth).padStart(2, "0")}-01`;
+      const curMonthEnd = new Date(Date.UTC(curYear, curMonth, 0)).toISOString().split("T")[0];
+
       const parsedYear = Number(request.query?.year);
       const targetYear =
         Number.isInteger(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100
           ? parsedYear
-          : now.getFullYear();
+          : curYear;
 
       const parsedMonth = request.query?.month ? Number(request.query.month) : null;
       const validMonth =
@@ -326,50 +546,73 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
         conditions.push(inArray(leaveRequests.status, ["rejected", "cancelled"]));
       }
 
-      const rows = await db
-        .select({
-          req: leaveRequests,
-          user: {
-            id: users.id,
-            name: users.name,
-            employeeCode: users.employeeCode,
-            departmentName: users.departmentName,
-            designation: users.designation,
-            avatarUrl: users.avatarUrl,
-            gender: users.gender,
-          },
-        })
-        .from(leaveRequests)
-        .innerJoin(users, eq(leaveRequests.userId, users.id))
-        .where(and(...conditions))
-        .orderBy(desc(leaveRequests.startDate), desc(leaveRequests.appliedOn));
+      const typeCandidates = leaveTypeSqlCandidates(request.query?.leaveType);
+      if (typeCandidates) {
+        conditions.push(inArray(sql<string>`lower(${leaveRequests.leaveType})`, typeCandidates));
+      }
 
-      const leaveTypeFilter = request.query?.leaveType?.trim().toLowerCase();
-      const deptFilter = request.query?.department?.trim().toLowerCase();
-      const searchFilter = request.query?.search?.trim().toLowerCase();
+      const deptFilter = request.query?.department?.trim();
+      if (deptFilter && deptFilter.toLowerCase() !== "all") {
+        conditions.push(
+          sql`lower(COALESCE(NULLIF(TRIM(${users.departmentName}), ''), 'General')) = ${deptFilter.toLowerCase()}`
+        );
+      }
 
-      const filteredRows = rows.filter(({ req, user }) => {
-        if (
-          leaveTypeFilter &&
-          leaveTypeFilter !== "all" &&
-          canonicalLeaveTypeKey(req.leaveType) !== canonicalLeaveTypeKey(leaveTypeFilter)
-        ) {
-          return false;
-        }
-        const dept = (user.departmentName || "General").toLowerCase();
-        if (deptFilter && deptFilter !== "all" && dept !== deptFilter) {
-          return false;
-        }
-        if (searchFilter) {
-          const hay = `${user.name} ${user.employeeCode || ""} ${user.departmentName || ""} ${req.code}`.toLowerCase();
-          if (!hay.includes(searchFilter)) return false;
-        }
-        return true;
-      });
+      const searchRaw = request.query?.search?.trim();
+      if (searchRaw) {
+        const pattern = `%${escapeLikePattern(searchRaw)}%`;
+        conditions.push(
+          sql`(
+            ${users.name} ILIKE ${pattern} ESCAPE '\\'
+            OR COALESCE(${users.employeeCode}, '') ILIKE ${pattern} ESCAPE '\\'
+            OR COALESCE(NULLIF(TRIM(${users.departmentName}), ''), 'General') ILIKE ${pattern} ESCAPE '\\'
+            OR ${leaveRequests.code} ILIKE ${pattern} ESCAPE '\\'
+          )`
+        );
+      }
 
-      const userIds = Array.from(new Set(filteredRows.map((r) => r.user.id)));
+      const [rows, deptRows, summaryRows] = await Promise.all([
+        db
+          .select({
+            req: leaveRequests,
+            user: {
+              id: users.id,
+              name: users.name,
+              employeeCode: users.employeeCode,
+              departmentName: users.departmentName,
+              designation: users.designation,
+              avatarUrl: users.avatarUrl,
+              gender: users.gender,
+            },
+          })
+          .from(leaveRequests)
+          .innerJoin(users, eq(leaveRequests.userId, users.id))
+          .where(and(...conditions))
+          .orderBy(desc(leaveRequests.startDate), desc(leaveRequests.appliedOn)),
+        db.execute<{ dept: string }>(sql`
+          SELECT DISTINCT COALESCE(NULLIF(TRIM(u.department_name), ''), 'General') AS dept
+          FROM leave_requests lr
+          INNER JOIN users u ON u.id = lr.user_id
+          WHERE lr.org_id = ${orgId} AND lr.status <> 'draft'
+          ORDER BY dept ASC
+        `),
+        db.execute<{
+          this_month_employees: number;
+          this_month_days: number;
+          on_leave_today: number;
+        }>(sql`
+          SELECT
+            COUNT(DISTINCT CASE WHEN lr.status = 'approved' AND lr.start_date <= ${curMonthEnd}::date AND lr.end_date >= ${curMonthStart}::date THEN lr.user_id END)::int AS this_month_employees,
+            COALESCE(SUM(CASE WHEN lr.status = 'approved' AND lr.start_date <= ${curMonthEnd}::date AND lr.end_date >= ${curMonthStart}::date THEN lr.days_count ELSE 0 END), 0)::float8 AS this_month_days,
+            COUNT(DISTINCT CASE WHEN lr.status = 'approved' AND lr.start_date <= ${todayIso}::date AND lr.end_date >= ${todayIso}::date THEN lr.user_id END)::int AS on_leave_today
+          FROM leave_requests lr
+          WHERE lr.org_id = ${orgId}
+        `),
+      ]);
+
+      const userIds = Array.from(new Set(rows.map((r) => r.user.id)));
       const approverIds = Array.from(
-        new Set(filteredRows.map((r) => r.req.approverId).filter((v): v is string => Boolean(v)))
+        new Set(rows.map((r) => r.req.approverId).filter((v): v is string => Boolean(v)))
       );
 
       const [balances, approverRows] = await Promise.all([
@@ -390,7 +633,7 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
       const { byUserAndType, byUserAll } = buildUserBalanceIndex(balances);
       const approverNameById = new Map(approverRows.map((a) => [a.id, a.name]));
 
-      const records = filteredRows.map(({ req, user }) => {
+      const records = rows.map(({ req, user }) => {
         const matchedBalance = byUserAndType.get(`${user.id}:${canonicalLeaveTypeKey(req.leaveType)}`);
         return {
           id: req.id,
@@ -422,8 +665,15 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
         };
       });
 
+      const statsRow = summaryRows[0];
       return reply.send({
         year: targetYear,
+        departments: deptRows.map((d) => d.dept).filter(Boolean),
+        summary: {
+          thisMonthEmployees: Number(statsRow?.this_month_employees ?? 0),
+          thisMonthDays: Number(Number(statsRow?.this_month_days ?? 0).toFixed(2)),
+          onLeaveToday: Number(statsRow?.on_leave_today ?? 0),
+        },
         records,
       });
     }
@@ -872,14 +1122,14 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
     });
   });
 
-  // 6. GET /api/audit-logs (tenant immutable audit logs for Admin and Line Managers)
-  app.get(
+  // 6. GET /api/leaves/audit-logs (backward-compatible alias to GET /api/audit-logs)
+  app.get<{ Querystring: { limit?: number; search?: string } }>(
     "/audit-logs",
     {
       preHandler: [
         authenticate,
         authorizeRoleOrPermission(
-          ["admin", "manager", "hr", "c_level"],
+          ["admin", "manager", "hr", "c_level", "director"],
           ["audit:view", "leaves:approve", "leaves:override"]
         ),
       ],
@@ -889,82 +1139,8 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
       if (!orgId) {
         return reply.status(400).send({ message: "Organization ID is required" });
       }
-
-      const [leaveLogs, attLogs] = await Promise.all([
-        db
-          .select({
-            id: leaveAuditLogs.id,
-            requestId: leaveAuditLogs.requestId,
-            requestCode: leaveRequests.code,
-            actorId: leaveAuditLogs.actorId,
-            actorName: users.name,
-            actorRole: users.role,
-            action: leaveAuditLogs.action,
-            fromStatus: leaveAuditLogs.fromStatus,
-            toStatus: leaveAuditLogs.toStatus,
-            comment: leaveAuditLogs.comment,
-            createdAt: leaveAuditLogs.createdAt,
-          })
-          .from(leaveAuditLogs)
-          .leftJoin(users, eq(leaveAuditLogs.actorId, users.id))
-          .leftJoin(leaveRequests, eq(leaveAuditLogs.requestId, leaveRequests.id))
-          .where(eq(leaveAuditLogs.orgId, orgId))
-          .orderBy(desc(leaveAuditLogs.createdAt))
-          .limit(80),
-        db
-          .select({
-            id: attendanceAuditLogs.id,
-            actorId: attendanceAuditLogs.actorId,
-            actorName: users.name,
-            actorRole: users.role,
-            action: attendanceAuditLogs.action,
-            severity: attendanceAuditLogs.severity,
-            comment: attendanceAuditLogs.comment,
-            metadata: attendanceAuditLogs.metadata,
-            createdAt: attendanceAuditLogs.createdAt,
-          })
-          .from(attendanceAuditLogs)
-          .leftJoin(users, eq(attendanceAuditLogs.actorId, users.id))
-          .where(eq(attendanceAuditLogs.orgId, orgId))
-          .orderBy(desc(attendanceAuditLogs.createdAt))
-          .limit(80),
-      ]);
-
-      const merged = [
-        ...leaveLogs.map((l) => ({
-          id: l.id,
-          requestId: l.requestId,
-          requestCode: l.requestCode,
-          actorId: l.actorId,
-          actorName: l.actorName || "System Actor",
-          actorRole: l.actorRole || "Admin",
-          action: l.action,
-          severity: "info" as const,
-          fromStatus: l.fromStatus,
-          toStatus: l.toStatus,
-          comment: l.comment,
-          timestamp: l.createdAt.toISOString(),
-        })),
-        ...attLogs.map((a) => ({
-          id: a.id,
-          requestId: null,
-          requestCode: a.action,
-          actorId: a.actorId,
-          actorName: a.actorName || "Employee",
-          actorRole: a.actorRole || "staff",
-          action: a.action,
-          severity: a.severity,
-          fromStatus: null,
-          toStatus: a.action === "MOCK_GPS_BLOCKED" ? "BLOCKED" : null,
-          comment: a.comment,
-          timestamp: a.createdAt.toISOString(),
-        })),
-      ].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-
-      return reply.send({
-        count: merged.length,
-        auditLogs: merged.slice(0, 100),
-      });
+      const payload = await fetchUnifiedTenantAuditLogs(orgId, request.query);
+      return reply.send(payload);
     }
   );
 
@@ -1102,37 +1278,123 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
     Body: { name: string; date: string; branchId?: string | null; isSubstitute?: boolean };
   }>(
     "/holidays",
-    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["leaves:override", "employees:manage"])] },
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["leaves:override", "employees:manage", "shifts:manage"])] },
     async (request, reply) => {
       const orgId = request.user.orgId;
       if (!orgId) {
         return reply.status(400).send({ message: "Organization ID is required" });
       }
       const { name, date, branchId, isSubstitute = false } = request.body || {};
-      if (!name?.trim() || !date) {
-        return reply.status(400).send({ message: "name and date are required" });
+      if (!name?.trim() || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) {
+        return reply.status(400).send({ message: "Valid holiday name and YYYY-MM-DD date are required" });
       }
-      const year = new Date(date).getFullYear();
+      const trimmedDate = date.trim();
+      const year = Number(trimmedDate.slice(0, 4));
+
+      let resolvedBranchId: string | null = null;
+      let branchName: string | null = null;
+      if (branchId && branchId.trim()) {
+        const [branchRow] = await db
+          .select({ id: officeLocations.id, name: officeLocations.name })
+          .from(officeLocations)
+          .where(and(eq(officeLocations.id, branchId.trim()), eq(officeLocations.orgId, orgId)))
+          .limit(1);
+        if (!branchRow) {
+          return reply.status(400).send({ message: "Selected branch does not belong to your organization" });
+        }
+        resolvedBranchId = branchRow.id;
+        branchName = branchRow.name;
+      }
 
       const [created] = await db
         .insert(publicHolidays)
         .values({
           orgId,
-          branchId: branchId || null,
+          branchId: resolvedBranchId,
           name: name.trim(),
-          date,
+          date: trimmedDate,
           year,
-          isSubstitute,
+          isSubstitute: Boolean(isSubstitute),
         })
         .returning();
 
-      return reply.status(201).send(created);
+      return reply.status(201).send({
+        id: created.id,
+        name: created.name,
+        date: created.date,
+        year: created.year,
+        branchId: created.branchId,
+        branchName,
+        isSubstitute: created.isSubstitute,
+      });
+    }
+  );
+
+  app.put<{
+    Params: { id: string };
+    Body: { name: string; date: string; branchId?: string | null; isSubstitute?: boolean };
+  }>(
+    "/holidays/:id",
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["leaves:override", "employees:manage", "shifts:manage"])] },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "Organization ID is required" });
+      }
+      const { id } = request.params;
+      const { name, date, branchId, isSubstitute = false } = request.body || {};
+      if (!name?.trim() || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) {
+        return reply.status(400).send({ message: "Valid holiday name and YYYY-MM-DD date are required" });
+      }
+      const trimmedDate = date.trim();
+      const year = Number(trimmedDate.slice(0, 4));
+
+      let resolvedBranchId: string | null = null;
+      let branchName: string | null = null;
+      if (branchId && branchId.trim()) {
+        const [branchRow] = await db
+          .select({ id: officeLocations.id, name: officeLocations.name })
+          .from(officeLocations)
+          .where(and(eq(officeLocations.id, branchId.trim()), eq(officeLocations.orgId, orgId)))
+          .limit(1);
+        if (!branchRow) {
+          return reply.status(400).send({ message: "Selected branch does not belong to your organization" });
+        }
+        resolvedBranchId = branchRow.id;
+        branchName = branchRow.name;
+      }
+
+      const [updated] = await db
+        .update(publicHolidays)
+        .set({
+          branchId: resolvedBranchId,
+          name: name.trim(),
+          date: trimmedDate,
+          year,
+          isSubstitute: Boolean(isSubstitute),
+        })
+        .where(and(eq(publicHolidays.id, id), eq(publicHolidays.orgId, orgId)))
+        .returning();
+
+      if (!updated) {
+        return reply.status(404).send({ message: "Holiday not found" });
+      }
+
+      return reply.send({
+        id: updated.id,
+        name: updated.name,
+        date: updated.date,
+        year: updated.year,
+        branchId: updated.branchId,
+        branchName,
+        isSubstitute: updated.isSubstitute,
+      });
     }
   );
 
   app.delete<{ Params: { id: string } }>(
     "/holidays/:id",
-    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["leaves:override", "employees:manage"])] },
+    { preHandler: [authorizeRoleOrPermission(["admin", "hr", "c_level"], ["leaves:override", "employees:manage", "shifts:manage"])] },
     async (request, reply) => {
       const orgId = request.user.orgId;
       const { id } = request.params;

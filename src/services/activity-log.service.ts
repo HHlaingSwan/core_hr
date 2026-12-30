@@ -1,11 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { lt } from "drizzle-orm";
 import { db } from "../db/index.js";
 import {
   activityLogs,
   type ActivityLogSensitivity,
   type ActivityLogSource,
 } from "../db/schema/activity-logs.js";
+import { attendanceAuditLogs } from "../db/schema/attendance.js";
+import { leaveAuditLogs } from "../db/schema/leaves.js";
 import { config } from "../config/index.js";
 
 const LOG_BASE_DIR = path.resolve(process.cwd(), "logs");
@@ -92,6 +95,102 @@ export function extractModuleFromPath(urlPath: string): string {
   const clean = urlPath.split("?")[0].replace(/^\/api\/?/, "");
   const firstSegment = clean.split("/").filter(Boolean)[0];
   return firstSegment || "general";
+}
+
+export function describeAuditedApiAction(
+  method: string,
+  routePattern: string,
+  cleanPath: string,
+  statusCode: number,
+): { action: string; summary: string } | null {
+  if (statusCode === 403) {
+    return {
+      action: "ACCESS_DENIED",
+      summary: `Forbidden ${method} ${cleanPath}`,
+    };
+  }
+
+  const p = routePattern || cleanPath;
+  if (p.startsWith("/api/employees")) {
+    if (p.includes("/bulk") && method === "POST") {
+      return { action: "EMPLOYEES_BULK_IMPORT", summary: "Bulk imported employees" };
+    }
+    if (p.includes("/reset-password") && method === "POST") {
+      return { action: "PASSWORD_RESET", summary: `Reset employee password (${cleanPath})` };
+    }
+    if (p.includes("/leave-balances") && method === "PUT") {
+      return { action: "LEAVE_QUOTA_UPDATED", summary: `Updated employee leave entitlements (${cleanPath})` };
+    }
+    if (method === "POST") {
+      return { action: "EMPLOYEE_CREATED", summary: "Provisioned new employee account" };
+    }
+    if (method === "PUT" || method === "PATCH") {
+      return { action: "EMPLOYEE_UPDATED", summary: `Updated employee profile or status (${cleanPath})` };
+    }
+    if (method === "DELETE") {
+      return { action: "EMPLOYEE_DELETED", summary: `Deleted employee account (${cleanPath})` };
+    }
+  }
+
+  if (p.startsWith("/api/claims")) {
+    if (p.includes("/review")) {
+      return { action: "CLAIM_REVIEWED", summary: `Reviewed expense claim (${cleanPath})` };
+    }
+    if (method === "POST") {
+      return { action: "CLAIM_SUBMITTED", summary: "Submitted expense claim" };
+    }
+  }
+
+  if (p.startsWith("/api/payroll")) {
+    return { action: "PAYROLL_PROCESSED", summary: `Executed payroll action (${method} ${cleanPath})` };
+  }
+
+  if (p.startsWith("/api/roles") || p.startsWith("/api/access-rules")) {
+    return { action: "RBAC_UPDATED", summary: `Updated role or module permissions (${method} ${cleanPath})` };
+  }
+
+  if (p.startsWith("/api/leaves/policies")) {
+    return { action: "LEAVE_POLICY_UPDATED", summary: "Updated organization leave policies" };
+  }
+
+  if (p.startsWith("/api/leaves/holidays")) {
+    return {
+      action: method === "DELETE" ? "HOLIDAY_DELETED" : "HOLIDAY_CREATED",
+      summary: `Updated public holiday calendar (${method} ${cleanPath})`,
+    };
+  }
+
+  if (p.startsWith("/api/announcements")) {
+    return {
+      action:
+        method === "DELETE"
+          ? "ANNOUNCEMENT_DELETED"
+          : method === "POST"
+            ? "ANNOUNCEMENT_PUBLISHED"
+            : "ANNOUNCEMENT_UPDATED",
+      summary: `Managed company announcement (${method} ${cleanPath})`,
+    };
+  }
+
+  if (
+    p.startsWith("/api/attendance/branches") ||
+    p.startsWith("/api/attendance/shifts") ||
+    p.startsWith("/api/attendance/verification-settings")
+  ) {
+    return {
+      action: "ATTENDANCE_CONFIG_UPDATED",
+      summary: `Updated attendance configuration (${method} ${cleanPath})`,
+    };
+  }
+
+  if (p.startsWith("/api/departments")) {
+    return {
+      action: "DEPARTMENT_UPDATED",
+      summary: `Updated department directory (${method} ${cleanPath})`,
+    };
+  }
+
+  return null;
 }
 
 export function sanitizeMetadata(
@@ -269,5 +368,133 @@ export async function recordActivityLogs(
         ? fileResult.reason.message
         : fileResult.reason,
     );
+  }
+}
+
+const MONTH_INDEX: Record<string, number> = {
+  Jan: 0,
+  Feb: 1,
+  Mar: 2,
+  Apr: 3,
+  May: 4,
+  Jun: 5,
+  Jul: 6,
+  Aug: 7,
+  Sep: 8,
+  Oct: 9,
+  Nov: 10,
+  Dec: 11,
+};
+
+async function pruneExpiredDailyLogFiles(cutoffDate: Date): Promise<void> {
+  let yearDirs: string[];
+  try {
+    yearDirs = await fs.readdir(LOG_BASE_DIR);
+  } catch {
+    return;
+  }
+
+  const cutoffDayUtc = Date.UTC(
+    cutoffDate.getUTCFullYear(),
+    cutoffDate.getUTCMonth(),
+    cutoffDate.getUTCDate(),
+  );
+
+  for (const yearStr of yearDirs) {
+    const yearNum = Number(yearStr);
+    if (!Number.isInteger(yearNum) || yearNum < 1970 || yearNum > 2200) continue;
+    const yearPath = path.join(LOG_BASE_DIR, yearStr);
+
+    let monthDirs: string[];
+    try {
+      monthDirs = await fs.readdir(yearPath);
+    } catch {
+      continue;
+    }
+
+    for (const monthStr of monthDirs) {
+      const monthIdx = MONTH_INDEX[monthStr];
+      if (monthIdx === undefined) continue;
+      const monthPath = path.join(yearPath, monthStr);
+
+      let dayDirs: string[];
+      try {
+        dayDirs = await fs.readdir(monthPath);
+      } catch {
+        continue;
+      }
+
+      for (const dayStr of dayDirs) {
+        const dayNum = Number(dayStr);
+        if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > 31) continue;
+        const folderUtc = Date.UTC(yearNum, monthIdx, dayNum);
+        if (folderUtc < cutoffDayUtc) {
+          await fs
+            .rm(path.join(monthPath, dayStr), { recursive: true, force: true })
+            .catch(() => {});
+        }
+      }
+
+      const remainingDays = await fs.readdir(monthPath).catch(() => ["keep"]);
+      if (remainingDays.length === 0) {
+        await fs.rmdir(monthPath).catch(() => {});
+      }
+    }
+
+    const remainingMonths = await fs.readdir(yearPath).catch(() => ["keep"]);
+    if (remainingMonths.length === 0) {
+      await fs.rmdir(yearPath).catch(() => {});
+    }
+  }
+}
+
+export async function runAuditLogRetentionSweep(): Promise<void> {
+  const now = Date.now();
+  const activityCutoff = new Date(
+    now - config.activityLogRetentionDays * 24 * 60 * 60 * 1000,
+  );
+  const hrAuditCutoff = new Date(
+    now - config.auditLogRetentionDays * 24 * 60 * 60 * 1000,
+  );
+
+  await Promise.allSettled([
+    db.delete(activityLogs).where(lt(activityLogs.createdAt, activityCutoff)),
+    db.delete(leaveAuditLogs).where(lt(leaveAuditLogs.createdAt, hrAuditCutoff)),
+    db
+      .delete(attendanceAuditLogs)
+      .where(lt(attendanceAuditLogs.createdAt, hrAuditCutoff)),
+    pruneExpiredDailyLogFiles(activityCutoff),
+  ]);
+}
+
+let retentionBootTimer: NodeJS.Timeout | null = null;
+let retentionIntervalTimer: NodeJS.Timeout | null = null;
+
+export function startAuditLogRetentionScheduler(): void {
+  if (retentionIntervalTimer || retentionBootTimer) return;
+
+  retentionBootTimer = setTimeout(() => {
+    retentionBootTimer = null;
+    void runAuditLogRetentionSweep();
+  }, 30_000);
+  retentionBootTimer.unref();
+
+  retentionIntervalTimer = setInterval(
+    () => {
+      void runAuditLogRetentionSweep();
+    },
+    24 * 60 * 60 * 1000,
+  );
+  retentionIntervalTimer.unref();
+}
+
+export function stopAuditLogRetentionScheduler(): void {
+  if (retentionBootTimer) {
+    clearTimeout(retentionBootTimer);
+    retentionBootTimer = null;
+  }
+  if (retentionIntervalTimer) {
+    clearInterval(retentionIntervalTimer);
+    retentionIntervalTimer = null;
   }
 }

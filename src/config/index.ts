@@ -45,6 +45,14 @@ const envSchema = z
       z.string().min(1).default("Asia/Yangon")
     ),
     CORS_ORIGINS: z.string().optional(),
+    ACTIVITY_LOG_RETENTION_DAYS: z.preprocess(
+      emptyToUndefined,
+      z.coerce.number().int().min(7).max(3650).default(90)
+    ),
+    AUDIT_LOG_RETENTION_DAYS: z.preprocess(
+      emptyToUndefined,
+      z.coerce.number().int().min(30).max(3650).default(365)
+    ),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === "production") {
@@ -104,4 +112,6 @@ export const config = {
   wifiIpCheck: env.WIFI_IP_CHECK === "true",
   appTimezone: env.APP_TIMEZONE,
   corsOrigins,
+  activityLogRetentionDays: env.ACTIVITY_LOG_RETENTION_DAYS,
+  auditLogRetentionDays: env.AUDIT_LOG_RETENTION_DAYS,
 };
