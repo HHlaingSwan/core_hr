@@ -97,6 +97,39 @@ export function extractModuleFromPath(urlPath: string): string {
   return firstSegment || "general";
 }
 
+function describeRestrictedTarget(cleanPath: string, method: string): string {
+  if (cleanPath.startsWith("/api/audit-logs") || cleanPath.startsWith("/api/leaves/audit-logs") || cleanPath.startsWith("/api/activity-logs")) {
+    return "System Audit Logs (restricted to HR & Organization Admin)";
+  }
+  if (cleanPath.startsWith("/api/roles") || cleanPath.startsWith("/api/access-rules") || cleanPath.startsWith("/api/permissions")) {
+    return "Roles & Permissions configuration (restricted to Organization Admin)";
+  }
+  if (cleanPath.startsWith("/api/payroll")) {
+    return "Payroll & Compensation records (restricted to HR, Finance & Organization Admin)";
+  }
+  if (cleanPath.startsWith("/api/leaves/records")) {
+    return "Organization Leave Records (restricted to HR & Organization Admin)";
+  }
+  if (cleanPath.startsWith("/api/leaves/policies") || cleanPath.startsWith("/api/leaves/holidays")) {
+    return "Organization Leave Policies & Holidays (restricted to HR & Organization Admin)";
+  }
+  if (cleanPath.startsWith("/api/leaves/") && cleanPath.includes("/review")) {
+    return "Leave Approval decision (restricted to assigned Line Manager, HR & Organization Admin)";
+  }
+  if (cleanPath.startsWith("/api/employees")) {
+    return method === "GET"
+      ? "Employee Directory / confidential profile data (restricted to HR & Organization Admin)"
+      : "Employee management / account modification (restricted to HR & Organization Admin)";
+  }
+  if (cleanPath.startsWith("/api/attendance/manual-override") || cleanPath.startsWith("/api/attendance/bulk-override") || cleanPath.startsWith("/api/attendance/branches") || cleanPath.startsWith("/api/attendance/shifts") || cleanPath.startsWith("/api/attendance/verification-settings")) {
+    return "Attendance administration & overrides (restricted to HR & Organization Admin)";
+  }
+  if (cleanPath.startsWith("/api/platform")) {
+    return "Platform Administration (restricted to Platform SuperAdmin)";
+  }
+  return `restricted endpoint ${method} ${cleanPath} (insufficient role permissions)`;
+}
+
 export function describeAuditedApiAction(
   method: string,
   routePattern: string,
@@ -104,9 +137,10 @@ export function describeAuditedApiAction(
   statusCode: number,
 ): { action: string; summary: string } | null {
   if (statusCode === 403) {
+    const targetDesc = describeRestrictedTarget(cleanPath, method);
     return {
-      action: "ACCESS_DENIED",
-      summary: `Forbidden ${method} ${cleanPath}`,
+      action: "UNAUTHORIZED_ACCESS_BLOCKED",
+      summary: `Security warning: Unauthorized attempt to ${method === "GET" ? "view" : "modify"} ${targetDesc}. Request blocked (403).`,
     };
   }
 

@@ -108,6 +108,17 @@ function calculateWorkingDays(
   return workingDays;
 }
 
+function sanitizeAuditText(raw: string | null | undefined, maxLen = 280): string | null {
+  if (!raw) return null;
+  const redacted = raw
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]")
+    .replace(/(password|secret|token)\s*[:=]\s*\S+/gi, "$1=[REDACTED]")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!redacted) return null;
+  return redacted.length > maxLen ? `${redacted.slice(0, maxLen)}...` : redacted;
+}
+
 async function fetchUnifiedTenantAuditLogs(
   orgId: string,
   query?: { limit?: number; search?: string }
@@ -141,9 +152,12 @@ async function fetchUnifiedTenantAuditLogs(
         lr.code AS request_code,
         l.actor_id::text AS actor_id,
         COALESCE(u.name, 'System Actor') AS actor_name,
-        COALESCE(u.role, 'admin') AS actor_role,
+        COALESCE(u.role, 'employee') AS actor_role,
         l.action AS action,
-        'info'::text AS severity,
+        CASE
+          WHEN l.action IN ('HR_OVERRIDE_APPROVE', 'HR_OVERRIDE_REJECT') THEN 'sensitive'
+          ELSE 'info'
+        END AS severity,
         l.from_status AS from_status,
         l.to_status AS to_status,
         COALESCE(NULLIF(l.comment, ''), CONCAT('Leave ', COALESCE(lr.code, ''), ' ', l.action)) AS comment,
@@ -163,7 +177,10 @@ async function fetchUnifiedTenantAuditLogs(
         COALESCE(u.name, 'Employee') AS actor_name,
         COALESCE(u.role, 'employee') AS actor_role,
         a.action AS action,
-        COALESCE(a.severity, 'info') AS severity,
+        CASE
+          WHEN a.action = 'MOCK_GPS_BLOCKED' OR COALESCE(a.severity, '') IN ('warning', 'critical') THEN 'warning'
+          ELSE COALESCE(a.severity, 'info')
+        END AS severity,
         NULL::text AS from_status,
         CASE WHEN a.action = 'MOCK_GPS_BLOCKED' THEN 'BLOCKED' ELSE NULL END AS to_status,
         COALESCE(NULLIF(a.comment, ''), CONCAT('Attendance ', a.action, COALESCE(' for ' || tu.name, ''))) AS comment,
@@ -181,23 +198,36 @@ async function fetchUnifiedTenantAuditLogs(
         UPPER(COALESCE(ac.module, 'SYSTEM')) AS request_code,
         ac.actor_id::text AS actor_id,
         COALESCE(u.name, ac.actor_email, 'System Actor') AS actor_name,
-        COALESCE(ac.actor_role, u.role, 'admin') AS actor_role,
+        COALESCE(u.role, ac.actor_role, 'employee') AS actor_role,
         ac.action AS action,
-        COALESCE(ac.sensitivity, 'sensitive') AS severity,
+        CASE
+          WHEN ac.status_code = 403
+            OR ac.action IN ('UNAUTHORIZED_ACCESS_BLOCKED', 'UNAUTHORIZED_ROUTE_BLOCKED', 'ACCESS_DENIED')
+            OR (COALESCE(u.role, ac.actor_role, '') = 'employee' AND ac.action LIKE 'click:%' AND (ac.action LIKE '%permission%' OR ac.action LIKE '%role%' OR ac.action LIKE '%audit%' OR ac.action LIKE '%payroll%' OR ac.action LIKE '%delete%' OR ac.action LIKE '%override%'))
+          THEN 'warning'
+          ELSE COALESCE(ac.sensitivity, 'sensitive')
+        END AS severity,
         NULL::text AS from_status,
         CASE
+          WHEN ac.status_code = 403 OR ac.action IN ('UNAUTHORIZED_ACCESS_BLOCKED', 'UNAUTHORIZED_ROUTE_BLOCKED', 'ACCESS_DENIED') THEN 'BLOCKED (403)'
           WHEN ac.status_code IS NOT NULL AND ac.status_code >= 400 THEN CONCAT('HTTP ', ac.status_code::text)
           WHEN ac.module IS NOT NULL THEN UPPER(ac.module)
-          ELSE 'COMPLETED'
+          ELSE 'RECORDED'
         END AS to_status,
         COALESCE(NULLIF(ac.button_label, ''), NULLIF(ac.page_path, ''), ac.action) AS comment,
         ac.created_at::timestamptz AS created_at
       FROM activity_logs ac
       LEFT JOIN users u ON u.id = ac.actor_id
       WHERE ac.org_id = ${orgId}::uuid
-        AND COALESCE(ac.http_method, 'POST') NOT IN ('GET', 'HEAD', 'OPTIONS')
-        AND ac.action NOT LIKE 'GET %'
-        AND ac.action NOT LIKE 'HEAD %'
+        AND (
+          ac.status_code = 403
+          OR ac.action IN ('UNAUTHORIZED_ACCESS_BLOCKED', 'UNAUTHORIZED_ROUTE_BLOCKED', 'ACCESS_DENIED')
+          OR (
+            COALESCE(ac.http_method, 'POST') NOT IN ('GET', 'HEAD', 'OPTIONS')
+            AND ac.action NOT LIKE 'GET %'
+            AND ac.action NOT LIKE 'HEAD %'
+          )
+        )
     )
     SELECT
       id,
@@ -227,15 +257,15 @@ async function fetchUnifiedTenantAuditLogs(
   const auditLogs = rows.map((r) => ({
     id: r.id,
     requestId: r.request_id,
-    requestCode: r.request_code,
+    requestCode: sanitizeAuditText(r.request_code, 64),
     actorId: r.actor_id,
-    actorName: r.actor_name,
-    actorRole: r.actor_role,
-    action: r.action,
+    actorName: sanitizeAuditText(r.actor_name, 120) || "System Actor",
+    actorRole: sanitizeAuditText(r.actor_role, 40) || "employee",
+    action: sanitizeAuditText(r.action, 120) || "SYSTEM_EVENT",
     severity: r.severity,
-    fromStatus: r.from_status,
-    toStatus: r.to_status,
-    comment: r.comment,
+    fromStatus: sanitizeAuditText(r.from_status, 80),
+    toStatus: sanitizeAuditText(r.to_status, 80),
+    comment: sanitizeAuditText(r.comment, 280),
     timestamp:
       r.created_at instanceof Date
         ? r.created_at.toISOString()
@@ -254,10 +284,7 @@ export const auditLogsRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     {
       preHandler: [
         authenticate,
-        authorizeRoleOrPermission(
-          ["admin", "manager", "hr", "c_level", "director"],
-          ["audit:view", "leaves:approve", "leaves:override"]
-        ),
+        authorizeRoleOrPermission([], ["audit:view"]),
       ],
     },
     async (request, reply) => {
@@ -1128,10 +1155,7 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
     {
       preHandler: [
         authenticate,
-        authorizeRoleOrPermission(
-          ["admin", "manager", "hr", "c_level", "director"],
-          ["audit:view", "leaves:approve", "leaves:override"]
-        ),
+        authorizeRoleOrPermission([], ["audit:view"]),
       ],
     },
     async (request, reply) => {

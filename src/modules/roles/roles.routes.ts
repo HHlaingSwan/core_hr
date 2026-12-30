@@ -365,7 +365,6 @@ export const DEFAULT_SYSTEM_ROLES: SystemRoleDefinition[] = [
       "claims:approve",
       "announcements:view",
       "reports:view",
-      "audit:view",
     ],
   },
   {
@@ -627,16 +626,9 @@ export const DEFAULT_MODULE_ACCESS_RULES: ModuleAccessRuleDefinition[] = [
   {
     moduleKey: "audit",
     mode: "gated",
-    requiredPermissions: ["audit:view", "leaves:approve", "leaves:override"],
+    requiredPermissions: ["audit:view"],
     matchMode: "any",
-    fallbackRoles: [
-      "superadmin",
-      "manager",
-      "hr",
-      "admin",
-      "director",
-      "c_level",
-    ],
+    fallbackRoles: ["superadmin"],
   },
   {
     moduleKey: "roles",

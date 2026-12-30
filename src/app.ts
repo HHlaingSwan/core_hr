@@ -136,45 +136,52 @@ export function buildApp() {
   app.addHook("onResponse", (request, reply, done) => {
     const method = request.method.toUpperCase();
     const cleanPath = request.url.split("?")[0];
+    const isForbiddenAttempt = reply.statusCode === 403;
 
-    // Skip read-only GET/HEAD/OPTIONS polling, healthchecks, auth token refresh, and audit/activity-log endpoints
-    if (
-      method === "OPTIONS" ||
-      method === "HEAD" ||
-      (method === "GET" && !cleanPath.includes("/export")) ||
-      cleanPath === "/health" ||
-      cleanPath.startsWith("/api/activity-logs") ||
-      cleanPath.startsWith("/api/audit-logs") ||
-      cleanPath.startsWith("/api/leaves/audit-logs") ||
-      cleanPath === "/api/auth/refresh" ||
-      cleanPath === "/api/auth/login" ||
-      cleanPath.startsWith("/api/notifications")
-    ) {
+    if (method === "OPTIONS" || method === "HEAD" || cleanPath === "/health") {
       done();
       return;
     }
 
-    // Skip routes that already persist dedicated rows in leave_audit_logs or attendance_audit_logs
+    // Always capture 403 Forbidden security violations (even on GET probes to /api/audit-logs, /api/roles, etc.)
+    if (!isForbiddenAttempt) {
+      if (
+        (method === "GET" && !cleanPath.includes("/export")) ||
+        cleanPath.startsWith("/api/activity-logs") ||
+        cleanPath.startsWith("/api/audit-logs") ||
+        cleanPath.startsWith("/api/leaves/audit-logs") ||
+        cleanPath === "/api/auth/refresh" ||
+        cleanPath === "/api/auth/login" ||
+        cleanPath.startsWith("/api/notifications")
+      ) {
+        done();
+        return;
+      }
+
+      // Skip routes that already persist dedicated rows in leave_audit_logs or attendance_audit_logs
+      const rp = request.routeOptions?.url || cleanPath;
+      if (
+        rp === "/api/leaves" ||
+        rp === "/api/leaves/" ||
+        rp === "/api/leaves/:id/review" ||
+        cleanPath.startsWith("/api/attendance/punch") ||
+        cleanPath.startsWith("/api/attendance/clock") ||
+        cleanPath.startsWith("/api/attendance/manual-override") ||
+        cleanPath.startsWith("/api/attendance/bulk-override") ||
+        cleanPath.startsWith("/api/attendance/regularize") ||
+        cleanPath.startsWith("/api/attendance/outsite")
+      ) {
+        done();
+        return;
+      }
+
+      if (reply.statusCode >= 400) {
+        done();
+        return;
+      }
+    }
+
     const routePattern = request.routeOptions?.url || cleanPath;
-    if (
-      routePattern === "/api/leaves" ||
-      routePattern === "/api/leaves/" ||
-      routePattern === "/api/leaves/:id/review" ||
-      cleanPath.startsWith("/api/attendance/punch") ||
-      cleanPath.startsWith("/api/attendance/clock") ||
-      cleanPath.startsWith("/api/attendance/manual-override") ||
-      cleanPath.startsWith("/api/attendance/bulk-override") ||
-      cleanPath.startsWith("/api/attendance/regularize") ||
-      cleanPath.startsWith("/api/attendance/outsite")
-    ) {
-      done();
-      return;
-    }
-
-    if (reply.statusCode >= 500 || (reply.statusCode >= 400 && reply.statusCode !== 403)) {
-      done();
-      return;
-    }
 
     const moduleName = extractModuleFromPath(cleanPath);
     const derived = describeAuditedApiAction(method, routePattern, cleanPath, reply.statusCode);

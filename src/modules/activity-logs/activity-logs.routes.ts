@@ -111,14 +111,14 @@ export const activityLogsRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
-  // 2. Query recorded activity logs (Admin / HR / C-Level / Superadmin with audit:view)
+  // 2. Query recorded activity logs (Platform SuperAdmin, Org Admin, or explicit audit:view only)
   app.get(
     "/",
     {
       preHandler: [
         authenticate,
         authorizeRoleOrPermission(
-          ["admin", "hr", "c_level", "director", "superadmin"],
+          ["superadmin"],
           ["audit:view"],
         ),
       ],
