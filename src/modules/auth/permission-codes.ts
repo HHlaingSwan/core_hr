@@ -32,6 +32,7 @@ export const PERMISSION_LONG_TO_SHORT: Record<string, string> = {
   "reports:view": "p25", // reports:view -> p25
   "audit:view": "p26", // audit:view -> p26
   "notifications:send": "p27", // notifications:send -> p27
+  "leaves:records": "p28", // leaves:records -> p28
 };
 
 /**

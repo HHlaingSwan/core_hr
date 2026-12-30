@@ -204,25 +204,70 @@ export const employeesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     ["employees:manage"]
   );
 
+  function isGenderAllowedLeaveType(leaveType: string, gender?: string | null): boolean {
+    const g = (gender || "").trim().toLowerCase();
+    const lt = leaveType.trim().toLowerCase();
+    if (g === "male" && lt === "maternity") return false;
+    if (g === "female" && lt === "paternity") return false;
+    return true;
+  }
+
   app.get<{ Params: { id: string } }>(
     "/:id/leave-balances",
-    { preHandler: [authenticate, manageLeaveBalances] },
+    { preHandler: [authenticate] },
     async (request, reply) => {
       const orgId = request.user.orgId;
       if (!orgId) return reply.status(403).send({ message: "Organization is required" });
-      const [employee] = await db.select({ id: users.id }).from(users)
-        .where(and(eq(users.id, request.params.id), eq(users.orgId, orgId))).limit(1);
+
+      const isSelf = request.user.userId === request.params.id;
+      if (!isSelf) {
+        const permitted = await hasRoleOrPermission(
+          request.user.userId,
+          ["admin", "hr", "c_level"],
+          ["employees:manage", "leaves:records", "leaves:override"],
+          { isJwtOrgAdmin: request.user.isOrgAdmin, request }
+        );
+        if (!permitted) {
+          return reply.status(403).send({
+            statusCode: 403,
+            error: "Forbidden",
+            message: "You do not have permission to view this employee's leave balances.",
+          });
+        }
+      }
+
+      const [employee] = await db
+        .select({ id: users.id, gender: users.gender })
+        .from(users)
+        .where(and(eq(users.id, request.params.id), eq(users.orgId, orgId)))
+        .limit(1);
       if (!employee) return reply.status(404).send({ message: "Employee not found" });
+
       const balances = await db.select().from(leaveBalances).where(
         and(eq(leaveBalances.userId, employee.id), eq(leaveBalances.year, new Date().getFullYear()))
       );
-      return reply.send(balances.map((balance) => ({
-        leaveType: balance.leaveType,
-        allocatedDays: Number(balance.allocatedDays),
-        usedDays: Number(balance.usedDays),
-        pendingDays: Number(balance.pendingDays),
-        carriedOverDays: Number(balance.carriedOverDays),
-      })));
+      return reply.send(
+        balances
+          .filter((b) => isGenderAllowedLeaveType(b.leaveType, employee.gender))
+          .map((balance) => {
+            const allocated = Number(balance.allocatedDays) || 0;
+            const used = Number(balance.usedDays) || 0;
+            const pending = Number(balance.pendingDays) || 0;
+            const carriedOver = Number(balance.carriedOverDays) || 0;
+            const available = Math.max(
+              0,
+              Number((allocated + carriedOver - used - pending).toFixed(2))
+            );
+            return {
+              leaveType: balance.leaveType,
+              allocatedDays: allocated,
+              usedDays: used,
+              pendingDays: pending,
+              carriedOverDays: carriedOver,
+              availableDays: available,
+            };
+          })
+      );
     }
   );
 

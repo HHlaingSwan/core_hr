@@ -13,6 +13,61 @@ import {
 import { cacheService } from "../../services/cache.service.js";
 import { queueService } from "../../services/queue.service.js";
 
+function isGenderAllowedLeaveType(leaveType: string, gender?: string | null): boolean {
+  const g = (gender || "").trim().toLowerCase();
+  const lt = leaveType.trim().toLowerCase();
+  if (g === "male" && lt === "maternity") return false;
+  if (g === "female" && lt === "paternity") return false;
+  return true;
+}
+
+function canonicalLeaveTypeKey(raw?: string | null): string {
+  const k = (raw || "").trim().toLowerCase();
+  if (k === "annual" || k === "earned") return "annual";
+  if (k === "sick" || k === "medical") return "medical";
+  if (k === "study" || k === "exam") return "exam";
+  return k;
+}
+
+interface LeaveBalanceSummaryItem {
+  leaveType: string;
+  allocatedDays: number;
+  usedDays: number;
+  pendingDays: number;
+  carriedOverDays: number;
+  availableDays: number;
+}
+
+function buildUserBalanceIndex(rows: Array<typeof leaveBalances.$inferSelect>) {
+  const byUserAndType = new Map<string, LeaveBalanceSummaryItem>();
+  const byUserAll = new Map<string, LeaveBalanceSummaryItem[]>();
+
+  for (const b of rows) {
+    const allocated = parseFloat(b.allocatedDays) || 0;
+    const used = parseFloat(b.usedDays) || 0;
+    const pending = parseFloat(b.pendingDays) || 0;
+    const carriedOver = parseFloat(b.carriedOverDays) || 0;
+    const available = Math.max(0, Number((allocated + carriedOver - used - pending).toFixed(2)));
+    const item: LeaveBalanceSummaryItem = {
+      leaveType: b.leaveType,
+      allocatedDays: Number((allocated + carriedOver).toFixed(2)),
+      usedDays: Number(used.toFixed(2)),
+      pendingDays: Number(pending.toFixed(2)),
+      carriedOverDays: Number(carriedOver.toFixed(2)),
+      availableDays: available,
+    };
+
+    const key = `${b.userId}:${canonicalLeaveTypeKey(b.leaveType)}`;
+    byUserAndType.set(key, item);
+
+    const list = byUserAll.get(b.userId) ?? [];
+    list.push(item);
+    byUserAll.set(b.userId, list);
+  }
+
+  return { byUserAndType, byUserAll };
+}
+
 // Exclude Saturdays, Sundays, and Myanmar Gazette Public Holidays from leave deduction
 function calculateWorkingDays(
   startDateStr: string,
@@ -130,6 +185,9 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
 
     const effective = await getUserEffectivePermissions(userId, request);
     const isHrOrAdmin = hasAnyEffectivePermission(effective, ["leaves:override"]);
+    const canSeeBalanceDetails =
+      effective.isOrgAdmin ||
+      hasAnyEffectivePermission(effective, ["leaves:records", "leaves:override"]);
 
     // Waterfall filter:
     // 1. Never show own requests in pending approval queue (cannot self-approve)
@@ -155,6 +213,7 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
           employeeCode: users.employeeCode,
           departmentName: users.departmentName,
           avatarUrl: users.avatarUrl,
+          gender: users.gender,
         },
       })
       .from(leaveRequests)
@@ -171,45 +230,204 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
             .from(leaveBalances)
             .where(and(inArray(leaveBalances.userId, userIds), eq(leaveBalances.year, currentYear)))
         : [];
-    const balanceMap = new Map(
-      balances.map((b) => [
-        `${b.userId}:${b.leaveType.toLowerCase()}`,
-        Math.max(
-          0,
-          parseFloat(b.allocatedDays) +
-            parseFloat(b.carriedOverDays) -
-            parseFloat(b.usedDays) -
-            parseFloat(b.pendingDays)
-        ),
-      ])
-    );
+    const { byUserAndType, byUserAll } = buildUserBalanceIndex(balances);
 
-    const mapped = requests.map(({ req, user }) => ({
-      id: req.id,
-      code: req.code,
-      version: req.version,
-      employeeId: user.id,
-      employeeName: user.name,
-      employeeCode: user.employeeCode,
-      department: user.departmentName || "General",
-      avatarUrl: user.avatarUrl || null,
-      leaveType: req.leaveType,
-      startDate: req.startDate,
-      endDate: req.endDate,
-      daysCount: parseFloat(req.daysCount),
-      remainingBalance: balanceMap.get(`${user.id}:${req.leaveType.toLowerCase()}`) ?? null,
-      isHalfDay: req.isHalfDay,
-      halfDayPeriod: req.halfDayPeriod || undefined,
-      reason: req.reason,
-      status: "Pending",
-      appliedOn: req.appliedOn.toISOString().split("T")[0],
-      approverId: req.approverId,
-      canDirectApprove: req.approverId === userId,
-      isEmergencyOverride: isHrOrAdmin && req.approverId !== userId,
-    }));
+    const mapped = requests.map(({ req, user }) => {
+      const matchedBalance = byUserAndType.get(`${user.id}:${canonicalLeaveTypeKey(req.leaveType)}`);
+      return {
+        id: req.id,
+        code: req.code,
+        version: req.version,
+        employeeId: user.id,
+        employeeName: user.name,
+        employeeCode: user.employeeCode,
+        department: user.departmentName || "General",
+        avatarUrl: user.avatarUrl || null,
+        leaveType: req.leaveType,
+        startDate: req.startDate,
+        endDate: req.endDate,
+        daysCount: parseFloat(req.daysCount),
+        remainingBalance: matchedBalance ? matchedBalance.availableDays : null,
+        allocatedDays: canSeeBalanceDetails && matchedBalance ? matchedBalance.allocatedDays : null,
+        usedDays: canSeeBalanceDetails && matchedBalance ? matchedBalance.usedDays : null,
+        employeeBalances: canSeeBalanceDetails
+          ? (byUserAll.get(user.id) ?? []).filter((b) =>
+              isGenderAllowedLeaveType(b.leaveType, user.gender)
+            )
+          : undefined,
+        isHalfDay: req.isHalfDay,
+        halfDayPeriod: req.halfDayPeriod || undefined,
+        reason: req.reason,
+        status: "Pending",
+        appliedOn: req.appliedOn.toISOString().split("T")[0],
+        approverId: req.approverId,
+        canDirectApprove: req.approverId === userId,
+        isEmergencyOverride: isHrOrAdmin && req.approverId !== userId,
+      };
+    });
 
     return reply.send(mapped);
   });
+
+  // 3b. Organization Leave Records Ledger (grouped by month on client, single batch query)
+  app.get<{
+    Querystring: {
+      year?: string;
+      month?: string;
+      status?: string;
+      leaveType?: string;
+      department?: string;
+      search?: string;
+    };
+  }>(
+    "/records",
+    {
+      preHandler: [authorizeRoleOrPermission([], ["leaves:records"])],
+    },
+    async (request, reply) => {
+      const orgId = request.user.orgId;
+      if (!orgId) {
+        return reply.status(400).send({ message: "Organization ID is required" });
+      }
+
+      const now = new Date();
+      const parsedYear = Number(request.query?.year);
+      const targetYear =
+        Number.isInteger(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100
+          ? parsedYear
+          : now.getFullYear();
+
+      const parsedMonth = request.query?.month ? Number(request.query.month) : null;
+      const validMonth =
+        parsedMonth !== null && Number.isInteger(parsedMonth) && parsedMonth >= 1 && parsedMonth <= 12
+          ? parsedMonth
+          : null;
+
+      const rangeStart = validMonth
+        ? `${targetYear}-${String(validMonth).padStart(2, "0")}-01`
+        : `${targetYear}-01-01`;
+      const rangeEnd = validMonth
+        ? new Date(Date.UTC(targetYear, validMonth, 0)).toISOString().split("T")[0]
+        : `${targetYear}-12-31`;
+
+      const statusParam = (request.query?.status || "approved").trim().toLowerCase();
+      const conditions = [
+        eq(leaveRequests.orgId, orgId),
+        ne(leaveRequests.status, "draft"),
+        lte(leaveRequests.startDate, rangeEnd),
+        gte(leaveRequests.endDate, rangeStart),
+      ];
+
+      if (statusParam === "approved") {
+        conditions.push(eq(leaveRequests.status, "approved"));
+      } else if (statusParam === "pending") {
+        conditions.push(inArray(leaveRequests.status, ["pending_manager", "pending_hr"]));
+      } else if (statusParam === "rejected") {
+        conditions.push(inArray(leaveRequests.status, ["rejected", "cancelled"]));
+      }
+
+      const rows = await db
+        .select({
+          req: leaveRequests,
+          user: {
+            id: users.id,
+            name: users.name,
+            employeeCode: users.employeeCode,
+            departmentName: users.departmentName,
+            designation: users.designation,
+            avatarUrl: users.avatarUrl,
+            gender: users.gender,
+          },
+        })
+        .from(leaveRequests)
+        .innerJoin(users, eq(leaveRequests.userId, users.id))
+        .where(and(...conditions))
+        .orderBy(desc(leaveRequests.startDate), desc(leaveRequests.appliedOn));
+
+      const leaveTypeFilter = request.query?.leaveType?.trim().toLowerCase();
+      const deptFilter = request.query?.department?.trim().toLowerCase();
+      const searchFilter = request.query?.search?.trim().toLowerCase();
+
+      const filteredRows = rows.filter(({ req, user }) => {
+        if (
+          leaveTypeFilter &&
+          leaveTypeFilter !== "all" &&
+          canonicalLeaveTypeKey(req.leaveType) !== canonicalLeaveTypeKey(leaveTypeFilter)
+        ) {
+          return false;
+        }
+        const dept = (user.departmentName || "General").toLowerCase();
+        if (deptFilter && deptFilter !== "all" && dept !== deptFilter) {
+          return false;
+        }
+        if (searchFilter) {
+          const hay = `${user.name} ${user.employeeCode || ""} ${user.departmentName || ""} ${req.code}`.toLowerCase();
+          if (!hay.includes(searchFilter)) return false;
+        }
+        return true;
+      });
+
+      const userIds = Array.from(new Set(filteredRows.map((r) => r.user.id)));
+      const approverIds = Array.from(
+        new Set(filteredRows.map((r) => r.req.approverId).filter((v): v is string => Boolean(v)))
+      );
+
+      const [balances, approverRows] = await Promise.all([
+        userIds.length > 0
+          ? db
+              .select()
+              .from(leaveBalances)
+              .where(and(inArray(leaveBalances.userId, userIds), eq(leaveBalances.year, targetYear)))
+          : Promise.resolve([]),
+        approverIds.length > 0
+          ? db
+              .select({ id: users.id, name: users.name })
+              .from(users)
+              .where(inArray(users.id, approverIds))
+          : Promise.resolve([]),
+      ]);
+
+      const { byUserAndType, byUserAll } = buildUserBalanceIndex(balances);
+      const approverNameById = new Map(approverRows.map((a) => [a.id, a.name]));
+
+      const records = filteredRows.map(({ req, user }) => {
+        const matchedBalance = byUserAndType.get(`${user.id}:${canonicalLeaveTypeKey(req.leaveType)}`);
+        return {
+          id: req.id,
+          code: req.code,
+          version: req.version,
+          employeeId: user.id,
+          employeeName: user.name,
+          employeeCode: user.employeeCode,
+          departmentName: user.departmentName || "General",
+          designation: user.designation || null,
+          avatarUrl: user.avatarUrl || null,
+          leaveType: req.leaveType,
+          startDate: req.startDate,
+          endDate: req.endDate,
+          daysCount: parseFloat(req.daysCount),
+          isHalfDay: req.isHalfDay,
+          halfDayPeriod: req.halfDayPeriod || null,
+          reason: req.reason,
+          status: req.status,
+          approverId: req.approverId || null,
+          approverName: req.approverId ? (approverNameById.get(req.approverId) ?? null) : null,
+          appliedOn: req.appliedOn.toISOString(),
+          remainingBalance: matchedBalance ? matchedBalance.availableDays : null,
+          allocatedDays: matchedBalance ? matchedBalance.allocatedDays : null,
+          usedDays: matchedBalance ? matchedBalance.usedDays : null,
+          employeeBalances: (byUserAll.get(user.id) ?? []).filter((b) =>
+            isGenderAllowedLeaveType(b.leaveType, user.gender)
+          ),
+        };
+      });
+
+      return reply.send({
+        year: targetYear,
+        records,
+      });
+    }
+  );
 
   // 4. Create Leave Request (Waterfall N+1 Auto-Routing + Holiday Exclusion)
   app.post<{
@@ -568,13 +786,22 @@ export const leavesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
 
     // Update leave balances: deduct pendingDays; increment usedDays if approved
     const days = parseFloat(req.daysCount);
+    const canonKey = canonicalLeaveTypeKey(req.leaveType);
+    const candidateTypes =
+      canonKey === "annual"
+        ? ["annual", "earned"]
+        : canonKey === "medical"
+          ? ["sick", "medical"]
+          : canonKey === "exam"
+            ? ["study", "exam"]
+            : [canonKey];
     const [balance] = await db
       .select()
       .from(leaveBalances)
       .where(
         and(
           eq(leaveBalances.userId, req.userId),
-          eq(leaveBalances.leaveType, req.leaveType),
+          inArray(sql<string>`lower(${leaveBalances.leaveType})`, candidateTypes),
           eq(leaveBalances.year, new Date().getFullYear())
         )
       )

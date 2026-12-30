@@ -117,6 +117,13 @@ export const DEFAULT_PERMISSIONS = [
       "Execute company-wide leave verification and emergency overrides",
     module: "leaves",
   },
+  {
+    code: "leaves:records",
+    name: "View Leave Records",
+    description:
+      "View organization-wide monthly employee leave records and remaining leave quotas",
+    module: "leaves",
+  },
 
   // Payroll module
   {
@@ -309,6 +316,7 @@ export const DEFAULT_SYSTEM_ROLES: SystemRoleDefinition[] = [
       "leaves:view",
       "leaves:approve",
       "leaves:override",
+      "leaves:records",
       "payroll:view",
       "payroll:process",
       "claims:view",
@@ -383,7 +391,7 @@ export const DEFAULT_SYSTEM_ROLES: SystemRoleDefinition[] = [
 export async function seedDefaultPermissions(executor: any = db) {
   try {
     if (DEFAULT_PERMISSIONS.length > 0) {
-      await executor
+      const inserted = await executor
         .insert(permissions)
         .values(
           DEFAULT_PERMISSIONS.map((p) => ({
@@ -393,7 +401,23 @@ export async function seedDefaultPermissions(executor: any = db) {
             module: p.module,
           })),
         )
-        .onConflictDoNothing();
+        .onConflictDoNothing()
+        .returning({ code: permissions.code });
+
+      if (
+        Array.isArray(inserted) &&
+        inserted.some((p: { code: string }) => p.code === "leaves:records")
+      ) {
+        await executor.execute(sql`
+          INSERT INTO role_permissions (role_id, permission_code)
+          SELECT id, 'leaves:records'
+          FROM roles
+          WHERE is_system_default = true
+            AND name IN ('Organization Administrator', 'Human Resources Specialist')
+          ON CONFLICT DO NOTHING
+        `);
+        await invalidateUserPermissionsCache();
+      }
     }
   } catch {
     // Ignore if table does not exist or already seeded
@@ -528,6 +552,13 @@ export const DEFAULT_MODULE_ACCESS_RULES: ModuleAccessRuleDefinition[] = [
     fallbackRoles: ["manager", "hr", "admin", "c_level"],
   },
   {
+    moduleKey: "leaveRecords",
+    mode: "gated",
+    requiredPermissions: ["leaves:records"],
+    matchMode: "any",
+    fallbackRoles: [],
+  },
+  {
     moduleKey: "hrQueue",
     mode: "gated",
     requiredPermissions: ["leaves:override", "employees:manage"],
@@ -635,6 +666,7 @@ export const rolesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
     }
     await defaultPermissionsSeededPromise;
   };
+  void ensureDefaultPermissions().catch(() => {});
 
   const PERMISSIONS_CATALOG_CACHE_KEY = "omni:permissions:catalog";
 
