@@ -160,7 +160,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Security:      sec,
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, input *CreateHolidayInput) (*CreateHolidayOutput, error) {
-		caller, err := h.guard.Authorize(ctx, policyRoles, []string{"leaves:override", "employees:manage"})
+		caller, err := h.guard.Authorize(ctx, policyRoles, []string{"leaves:override", "employees:manage", "shifts:manage"})
 		if err != nil {
 			return nil, err
 		}
@@ -176,6 +176,33 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID: "updatePublicHoliday",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/leaves/holidays/{id}",
+		Summary:     "Update a public or branch-specific holiday",
+		Tags:        []string{"Leaves"},
+		Security:    sec,
+	}, func(ctx context.Context, input *UpdateHolidayInput) (*UpdateHolidayOutput, error) {
+		caller, err := h.guard.Authorize(ctx, policyRoles, []string{"leaves:override", "employees:manage", "shifts:manage"})
+		if err != nil {
+			return nil, err
+		}
+		orgID, err := caller.RequireOrgID()
+		if err != nil {
+			return nil, err
+		}
+		holidayID, err := uuid.Parse(input.ID)
+		if err != nil {
+			return nil, httpx.ValidationError("Invalid holiday ID")
+		}
+		res, err := h.svc.UpdateHoliday(ctx, orgID, holidayID, input.Body)
+		if err != nil {
+			return nil, httpx.Classify(err)
+		}
+		return &UpdateHolidayOutput{Body: httpx.Response[HolidayDto]{Data: *res}}, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID: "deletePublicHoliday",
 		Method:      http.MethodDelete,
 		Path:        "/api/v1/leaves/holidays/{id}",
@@ -183,7 +210,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Tags:        []string{"Leaves"},
 		Security:    sec,
 	}, func(ctx context.Context, input *DeleteHolidayInput) (*DeleteHolidayOutput, error) {
-		caller, err := h.guard.Authorize(ctx, policyRoles, []string{"leaves:override", "employees:manage"})
+		caller, err := h.guard.Authorize(ctx, policyRoles, []string{"leaves:override", "employees:manage", "shifts:manage"})
 		if err != nil {
 			return nil, err
 		}
