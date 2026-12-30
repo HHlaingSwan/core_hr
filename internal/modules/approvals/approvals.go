@@ -47,6 +47,29 @@ func canonicalApprovalLeaveKey(raw string) string {
 	}
 }
 
+func approvalLeaveTypeAliases(raw string) []string {
+	cleaned := strings.ToLower(strings.TrimSpace(raw))
+	if cleaned == "" || cleaned == "all" {
+		return nil
+	}
+	switch cleaned {
+	case "annual", "earned":
+		return []string{"annual", "earned"}
+	case "sick", "medical":
+		return []string{"sick", "medical"}
+	case "study", "exam":
+		return []string{"study", "exam"}
+	default:
+		return []string{cleaned}
+	}
+}
+
+var approvalLikeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func escapeApprovalLikePattern(raw string) string {
+	return approvalLikeEscaper.Replace(raw)
+}
+
 type PendingLeaveItemDto struct {
 	ID                  string                 `json:"id"`
 	Code                string                 `json:"code"`
@@ -67,6 +90,7 @@ type PendingLeaveItemDto struct {
 	IsHalfDay           bool                   `json:"isHalfDay"`
 	HalfDayPeriod       *string                `json:"halfDayPeriod,omitempty"`
 	Reason              string                 `json:"reason"`
+	Status              string                 `json:"status,omitempty"`
 	ApproverID          *string                `json:"approverId,omitempty"`
 	CanDirectApprove    bool                   `json:"canDirectApprove"`
 	IsEmergencyOverride bool                   `json:"isEmergencyOverride"`
@@ -126,7 +150,10 @@ type UnifiedPendingApprovalsDto struct {
 }
 
 type ListPendingApprovalsInput struct {
-	Type string `query:"type" default:"all" enum:"all,leave,regularization,outsite,claim"`
+	Type      string `query:"type" default:"all" enum:"all,leave,regularization,outsite,claim"`
+	Status    string `query:"status" default:"pending"`
+	LeaveType string `query:"leaveType"`
+	Search    string `query:"search"`
 }
 
 type ListPendingApprovalsOutput struct {
@@ -142,10 +169,29 @@ func NewService(pool *pgxpool.Pool, clock *timeutil.Clock) *Service {
 	return &Service{pool: pool, clock: clock}
 }
 
-func (s *Service) ListPending(ctx context.Context, caller *middleware.CallerIdentity, filterType string) (*UnifiedPendingApprovalsDto, error) {
+func (s *Service) ListPending(ctx context.Context, caller *middleware.CallerIdentity, in *ListPendingApprovalsInput) (*UnifiedPendingApprovalsDto, error) {
 	orgID, err := caller.RequireOrgID()
 	if err != nil {
 		return nil, err
+	}
+
+	filterType := ""
+	leaveStatusFilter := "pending"
+	var leaveTypeCandidates []string
+	searchPattern := ""
+	if in != nil {
+		filterType = strings.ToLower(strings.TrimSpace(in.Type))
+		if st := strings.ToLower(strings.TrimSpace(in.Status)); st != "" {
+			leaveStatusFilter = st
+		}
+		leaveTypeCandidates = approvalLeaveTypeAliases(in.LeaveType)
+		if q := strings.TrimSpace(in.Search); q != "" {
+			searchPattern = "%" + escapeApprovalLikePattern(q) + "%"
+		}
+	}
+	hasLeaveTypeFilter := len(leaveTypeCandidates) > 0
+	if leaveTypeCandidates == nil {
+		leaveTypeCandidates = []string{}
 	}
 
 	canApproveLeaves := caller.IsOrgAdmin || caller.HasPermission("leaves:approve", "leaves:override")
@@ -188,6 +234,7 @@ func (s *Service) ListPending(ctx context.Context, caller *middleware.CallerIden
 					lr.is_half_day,
 					lr.half_day_period,
 					lr.reason,
+					lr.status,
 					lr.approver_id,
 					lr.applied_on,
 					(
@@ -206,13 +253,39 @@ func (s *Service) ListPending(ctx context.Context, caller *middleware.CallerIden
 				FROM leave_requests lr
 				INNER JOIN users u ON u.id = lr.user_id
 				WHERE lr.org_id = $1
-				  AND lr.status = 'pending_manager'
 				  AND lr.user_id <> $2
 				  AND ($3::boolean = true OR lr.approver_id = $2)
+				  AND (
+				      ($5::text = 'pending' AND lr.status IN ('pending_manager', 'pending_hr'))
+				      OR ($5::text = 'approved' AND lr.status = 'approved')
+				      OR ($5::text = 'rejected' AND lr.status IN ('rejected', 'cancelled'))
+				      OR ($5::text = 'all' AND lr.status <> 'draft')
+				  )
+				  AND ($6::boolean = false OR lower(lr.leave_type) = ANY($7::text[]))
+				  AND (
+				      $8::text = ''
+				      OR u.name ILIKE $8 ESCAPE '\'
+				      OR COALESCE(u.employee_code, '') ILIKE $8 ESCAPE '\'
+				      OR COALESCE(NULLIF(TRIM(u.department_name), ''), 'General') ILIKE $8 ESCAPE '\'
+				      OR lr.code ILIKE $8 ESCAPE '\'
+				      OR lr.leave_type ILIKE $8 ESCAPE '\'
+				      OR COALESCE(lr.reason, '') ILIKE $8 ESCAPE '\'
+				  )
 				ORDER BY lr.applied_on DESC
 				LIMIT 100;
 			`
-			rows, qErr := s.pool.Query(gctx, sqlLeaves, orgID, caller.UserID, hasLeaveOverride, year)
+			rows, qErr := s.pool.Query(
+				gctx,
+				sqlLeaves,
+				orgID,
+				caller.UserID,
+				hasLeaveOverride,
+				year,
+				leaveStatusFilter,
+				hasLeaveTypeFilter,
+				leaveTypeCandidates,
+				searchPattern,
+			)
 			if qErr != nil {
 				return qErr
 			}
@@ -228,11 +301,12 @@ func (s *Service) ListPending(ctx context.Context, caller *middleware.CallerIden
 				if scanErr := rows.Scan(
 					&item.ID, &item.Code, &item.Version, &empID, &item.EmployeeName, &item.EmployeeCode,
 					&item.DepartmentName, &item.AvatarURL, &item.LeaveType, &item.StartDate, &item.EndDate,
-					&item.DaysCount, &item.IsHalfDay, &item.HalfDayPeriod, &item.Reason, &appUUID, &item.AppliedOn, &item.RemainingBalance,
+					&item.DaysCount, &item.IsHalfDay, &item.HalfDayPeriod, &item.Reason, &item.Status, &appUUID, &item.AppliedOn, &item.RemainingBalance,
 				); scanErr != nil {
 					return scanErr
 				}
 				item.EmployeeID = empID.String()
+				item.Status = strings.ToLower(item.Status)
 				if _, seen := empUUIDSet[empID]; !seen {
 					empUUIDSet[empID] = struct{}{}
 					empUUIDs = append(empUUIDs, empID)
@@ -526,7 +600,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		res, err := h.svc.ListPending(ctx, caller, input.Type)
+		res, err := h.svc.ListPending(ctx, caller, input)
 		if err != nil {
 			return nil, httpx.Classify(err)
 		}

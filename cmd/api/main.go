@@ -178,6 +178,9 @@ func main() {
 
 	installHumaErrorEnvelope()
 
+	auditSvc := audit.NewService(pool, clock)
+	go auditSvc.StartRetentionWorker(ctx, logger, cfg.ActivityLogRetentionDays, cfg.AuditLogRetentionDays)
+
 	router := chi.NewRouter()
 	router.Use(middleware.RequestIDAndSecurityHeaders)
 	router.Use(middleware.Recoverer(logger))
@@ -185,6 +188,7 @@ func main() {
 	router.Use(guard.OptionalAuth)
 	router.Use(limiter.Middleware)
 	router.Use(middleware.Idempotency(cacheStore, queries))
+	router.Use(auditSvc.ActivityMiddleware())
 	router.Use(middleware.RequestLogger(logger))
 
 	// Live readiness & dependency health probe
@@ -268,7 +272,6 @@ func main() {
 	notificationsSvc := notifications.NewService(pool)
 	notifications.NewHandler(notificationsSvc, guard).RegisterRoutes(api)
 
-	auditSvc := audit.NewService(pool, clock)
 	audit.NewHandler(auditSvc, guard).RegisterRoutes(api)
 
 	superadminSvc := superadmin.NewService(pool, guard)

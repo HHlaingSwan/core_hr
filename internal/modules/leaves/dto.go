@@ -97,9 +97,17 @@ type LeaveRecordItemDto struct {
 	EmployeeBalances []LeaveBalanceDto `json:"employeeBalances"`
 }
 
+type LeaveRecordsSummaryDto struct {
+	ThisMonthEmployees int     `json:"thisMonthEmployees"`
+	ThisMonthDays      float64 `json:"thisMonthDays"`
+	OnLeaveToday       int     `json:"onLeaveToday"`
+}
+
 type LeaveRecordsPayloadDto struct {
-	Year    int                  `json:"year"`
-	Records []LeaveRecordItemDto `json:"records"`
+	Year        int                    `json:"year"`
+	Departments []string               `json:"departments"`
+	Summary     LeaveRecordsSummaryDto `json:"summary"`
+	Records     []LeaveRecordItemDto   `json:"records"`
 }
 
 type ListLeaveRecordsInput struct {
@@ -248,6 +256,15 @@ type CreateHolidayInput struct {
 }
 
 type CreateHolidayOutput struct {
+	Body httpx.Response[HolidayDto]
+}
+
+type UpdateHolidayInput struct {
+	ID   string `path:"id" format:"uuid"`
+	Body CreateHolidayBody
+}
+
+type UpdateHolidayOutput struct {
 	Body httpx.Response[HolidayDto]
 }
 

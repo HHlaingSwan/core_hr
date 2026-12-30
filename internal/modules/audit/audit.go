@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -32,6 +33,7 @@ type AuditLogEntryDto struct {
 	Module       string         `json:"module"`
 	ResourceType *string        `json:"resourceType,omitempty"`
 	ResourceID   *string        `json:"resourceId,omitempty"`
+	RequestCode  *string        `json:"requestCode,omitempty"`
 	FromStatus   *string        `json:"fromStatus,omitempty"`
 	ToStatus     *string        `json:"toStatus,omitempty"`
 	Summary      string         `json:"summary"`
@@ -186,6 +188,7 @@ func (s *Service) ListUnified(ctx context.Context, caller *middleware.CallerIden
 				'leaves'::text AS module,
 				'leave_request'::text AS resource_type,
 				l.request_id::text AS resource_id,
+				lr.code AS request_code,
 				l.from_status,
 				l.to_status,
 				COALESCE(NULLIF(l.comment, ''), CONCAT('Leave ', COALESCE(lr.code, ''), ' ', l.action)) AS summary,
@@ -211,6 +214,7 @@ func (s *Service) ListUnified(ctx context.Context, caller *middleware.CallerIden
 				'attendance'::text AS module,
 				'attendance_record'::text AS resource_type,
 				a.target_user_id::text AS resource_id,
+				a.action AS request_code,
 				NULL::text AS from_status,
 				NULL::text AS to_status,
 				COALESCE(NULLIF(a.comment, ''), CONCAT('Attendance ', a.action, COALESCE(' for ' || tu.name, ''))) AS summary,
@@ -236,6 +240,7 @@ func (s *Service) ListUnified(ctx context.Context, caller *middleware.CallerIden
 				COALESCE(ac.module, 'system') AS module,
 				ac.resource_type,
 				ac.resource_id,
+				UPPER(COALESCE(ac.module, 'SYSTEM')) AS request_code,
 				NULL::text AS from_status,
 				NULL::text AS to_status,
 				COALESCE(NULLIF(ac.button_label, ''), ac.action) AS summary,
@@ -244,6 +249,9 @@ func (s *Service) ListUnified(ctx context.Context, caller *middleware.CallerIden
 				ac.created_at AS created_at
 			FROM activity_logs ac
 			LEFT JOIN users u ON u.id = ac.actor_id
+			WHERE COALESCE(ac.http_method, 'POST') NOT IN ('GET', 'HEAD', 'OPTIONS')
+			  AND ac.action NOT LIKE 'GET %'
+			  AND ac.action NOT LIKE 'HEAD %'
 		)`
 
 	args := make([]any, 0, 6)
@@ -282,7 +290,7 @@ func (s *Service) ListUnified(ctx context.Context, caller *middleware.CallerIden
 		%s
 		SELECT
 			id, domain, org_id::text, actor_id, actor_name, actor_email, actor_role,
-			action, severity, module, resource_type, resource_id, from_status, to_status,
+			action, severity, module, resource_type, resource_id, request_code, from_status, to_status,
 			summary, ip_address, raw_meta, created_at
 		FROM unified
 		WHERE %s
@@ -300,7 +308,7 @@ func (s *Service) ListUnified(ctx context.Context, caller *middleware.CallerIden
 		var createdAt time.Time
 		if err := rows.Scan(
 			&item.ID, &item.Domain, &item.OrgID, &item.ActorID, &item.ActorName, &item.ActorEmail, &item.ActorRole,
-			&item.Action, &item.Severity, &item.Module, &item.ResourceType, &item.ResourceID,
+			&item.Action, &item.Severity, &item.Module, &item.ResourceType, &item.ResourceID, &item.RequestCode,
 			&item.FromStatus, &item.ToStatus, &item.Summary, &item.IPAddress, &rawMeta, &createdAt,
 		); err != nil {
 			return nil, fmt.Errorf("scanning audit log entry: %w", err)
@@ -423,6 +431,229 @@ func (s *Service) IngestUIClicks(ctx context.Context, caller *middleware.CallerI
 	}
 
 	return &IngestUIClicksResultDto{Recorded: recorded}, nil
+}
+
+type auditStatusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *auditStatusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func describeMutatingAPIAction(method, cleanPath string, statusCode int) (module, action, summary string, ok bool) {
+	trimmed := strings.TrimPrefix(cleanPath, "/api/v1/")
+	seg, _, _ := strings.Cut(trimmed, "/")
+	if seg == "" {
+		seg = "system"
+	}
+
+	if statusCode == http.StatusForbidden {
+		return seg, "ACCESS_DENIED", fmt.Sprintf("Forbidden %s %s", method, cleanPath), true
+	}
+
+	switch {
+	case strings.HasPrefix(cleanPath, "/api/v1/employees"):
+		switch {
+		case strings.Contains(cleanPath, "/bulk") && method == http.MethodPost:
+			return "employees", "EMPLOYEES_BULK_IMPORT", "Bulk imported employees", true
+		case strings.Contains(cleanPath, "/reset-password") && method == http.MethodPost:
+			return "employees", "PASSWORD_RESET", fmt.Sprintf("Reset employee password (%s)", cleanPath), true
+		case strings.Contains(cleanPath, "/leave-balances") && (method == http.MethodPut || method == http.MethodPatch):
+			return "employees", "LEAVE_QUOTA_UPDATED", fmt.Sprintf("Updated employee leave entitlements (%s)", cleanPath), true
+		case strings.Contains(cleanPath, "/compensation") && (method == http.MethodPut || method == http.MethodPatch):
+			return "employees", "COMPENSATION_UPDATED", fmt.Sprintf("Updated employee compensation (%s)", cleanPath), true
+		case method == http.MethodPost:
+			return "employees", "EMPLOYEE_CREATED", "Provisioned new employee account", true
+		case method == http.MethodPut || method == http.MethodPatch:
+			return "employees", "EMPLOYEE_UPDATED", fmt.Sprintf("Updated employee profile or status (%s)", cleanPath), true
+		case method == http.MethodDelete:
+			return "employees", "EMPLOYEE_DELETED", fmt.Sprintf("Deleted employee account (%s)", cleanPath), true
+		}
+	case strings.HasPrefix(cleanPath, "/api/v1/claims"):
+		if strings.Contains(cleanPath, "/review") || strings.Contains(cleanPath, "/reimburse") {
+			return "claims", "CLAIM_REVIEWED", fmt.Sprintf("Reviewed expense claim (%s)", cleanPath), true
+		}
+		if method == http.MethodPost {
+			return "claims", "CLAIM_SUBMITTED", "Submitted expense claim", true
+		}
+	case strings.HasPrefix(cleanPath, "/api/v1/payroll"):
+		return "payroll", "PAYROLL_PROCESSED", fmt.Sprintf("Executed payroll action (%s %s)", method, cleanPath), true
+	case strings.HasPrefix(cleanPath, "/api/v1/roles") || strings.HasPrefix(cleanPath, "/api/v1/access-rules"):
+		return "roles", "RBAC_UPDATED", fmt.Sprintf("Updated role or module permissions (%s %s)", method, cleanPath), true
+	case strings.HasPrefix(cleanPath, "/api/v1/leaves/policies"):
+		return "leaves", "LEAVE_POLICY_UPDATED", "Updated organization leave policies", true
+	case strings.HasPrefix(cleanPath, "/api/v1/leaves/holidays"):
+		act := "HOLIDAY_CREATED"
+		if method == http.MethodDelete {
+			act = "HOLIDAY_DELETED"
+		}
+		return "leaves", act, fmt.Sprintf("Updated public holiday calendar (%s %s)", method, cleanPath), true
+	case strings.HasPrefix(cleanPath, "/api/v1/announcements"):
+		act := "ANNOUNCEMENT_UPDATED"
+		if method == http.MethodPost {
+			act = "ANNOUNCEMENT_PUBLISHED"
+		} else if method == http.MethodDelete {
+			act = "ANNOUNCEMENT_DELETED"
+		}
+		return "announcements", act, fmt.Sprintf("Managed company announcement (%s %s)", method, cleanPath), true
+	case strings.HasPrefix(cleanPath, "/api/v1/branches") ||
+		strings.HasPrefix(cleanPath, "/api/v1/attendance/shifts") ||
+		strings.HasPrefix(cleanPath, "/api/v1/organization/attendance-settings"):
+		return "attendance", "ATTENDANCE_CONFIG_UPDATED", fmt.Sprintf("Updated attendance configuration (%s %s)", method, cleanPath), true
+	case strings.HasPrefix(cleanPath, "/api/v1/departments"):
+		return "departments", "DEPARTMENT_UPDATED", fmt.Sprintf("Updated department directory (%s %s)", method, cleanPath), true
+	}
+
+	return "", "", "", false
+}
+
+// ActivityMiddleware records sensitive mutating API calls into activity_logs without duplicating
+// dedicated leave_audit_logs, attendance_audit_logs, or superadmin platform logs.
+func (s *Service) ActivityMiddleware() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			method := strings.ToUpper(r.Method)
+			cleanPath := r.URL.Path
+
+			if method == http.MethodGet ||
+				method == http.MethodHead ||
+				method == http.MethodOptions ||
+				!strings.HasPrefix(cleanPath, "/api/v1/") ||
+				strings.HasPrefix(cleanPath, "/api/v1/audit-logs") ||
+				strings.HasPrefix(cleanPath, "/api/v1/superadmin") ||
+				strings.HasPrefix(cleanPath, "/api/v1/auth/") ||
+				strings.HasPrefix(cleanPath, "/api/v1/notifications") {
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			start := time.Now()
+			rec := &auditStatusRecorder{ResponseWriter: w, status: http.StatusOK}
+			next.ServeHTTP(rec, r)
+
+			if rec.status >= 500 || (rec.status >= 400 && rec.status != http.StatusForbidden) {
+				return
+			}
+
+			mod, action, summary, ok := describeMutatingAPIAction(method, cleanPath, rec.status)
+			if !ok {
+				return
+			}
+
+			claims, hasClaims := middleware.ClaimsFromContext(r.Context())
+			var orgUUID, actorUUID *uuid.UUID
+			var actorEmail, actorRole *string
+			if hasClaims {
+				if parsedOrg, err := uuid.Parse(claims.OrgID); err == nil {
+					orgUUID = &parsedOrg
+				}
+				if parsedUser, err := uuid.Parse(claims.UserID); err == nil {
+					actorUUID = &parsedUser
+				}
+				if claims.Email != "" {
+					e := claims.Email
+					actorEmail = &e
+				}
+				if claims.Role != "" {
+					rl := claims.Role
+					actorRole = &rl
+				}
+			}
+
+			var ipPtr *string
+			if ip := strings.TrimSpace(httpx.ClientIPFromContext(r.Context())); ip != "" {
+				ipPtr = &ip
+			}
+			var uaPtr *string
+			if ua := strings.TrimSpace(r.UserAgent()); ua != "" {
+				if len(ua) > 300 {
+					ua = ua[:300]
+				}
+				uaPtr = &ua
+			}
+			durationMs := int(time.Since(start).Milliseconds())
+			statusCode := rec.status
+			now := s.clock.Now()
+
+			go func() {
+				writeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				_, _ = s.pool.Exec(writeCtx, `
+					INSERT INTO activity_logs (
+						org_id, actor_id, actor_email, actor_role, source, sensitivity,
+						module, action, button_label, page_path, http_method, status_code,
+						duration_ms, ip_address, user_agent, created_at
+					) VALUES (
+						$1, $2, $3, $4, 'api_call', 'sensitive',
+						$5, $6, $7, $8, $9, $10,
+						$11, $12, $13, $14
+					)`,
+					orgUUID, actorUUID, actorEmail, actorRole,
+					mod, action, summary, cleanPath, method, statusCode,
+					durationMs, ipPtr, uaPtr, now,
+				)
+			}()
+		})
+	}
+}
+
+// RunRetentionSweep deletes expired rows across activity_logs, leave_audit_logs, and attendance_audit_logs
+// using set-based SQL cutoffs.
+func (s *Service) RunRetentionSweep(ctx context.Context, activityDays, hrAuditDays int) error {
+	if activityDays < 7 {
+		activityDays = 90
+	}
+	if hrAuditDays < 30 {
+		hrAuditDays = 365
+	}
+	now := s.clock.Now()
+	activityCutoff := now.AddDate(0, 0, -activityDays)
+	hrAuditCutoff := now.AddDate(0, 0, -hrAuditDays)
+
+	if _, err := s.pool.Exec(ctx, `DELETE FROM activity_logs WHERE created_at < $1`, activityCutoff); err != nil {
+		return fmt.Errorf("pruning activity_logs: %w", err)
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM leave_audit_logs WHERE created_at < $1`, hrAuditCutoff); err != nil {
+		return fmt.Errorf("pruning leave_audit_logs: %w", err)
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM attendance_audit_logs WHERE created_at < $1`, hrAuditCutoff); err != nil {
+		return fmt.Errorf("pruning attendance_audit_logs: %w", err)
+	}
+	return nil
+}
+
+// StartRetentionWorker schedules RunRetentionSweep 30 seconds after startup and every 24 hours thereafter.
+func (s *Service) StartRetentionWorker(ctx context.Context, logger *slog.Logger, activityDays, hrAuditDays int) {
+	runOnce := func() {
+		sweepCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := s.RunRetentionSweep(sweepCtx, activityDays, hrAuditDays); err != nil && ctx.Err() == nil && logger != nil {
+			logger.Warn("audit retention sweep encountered error", slog.Any("err", err))
+		}
+	}
+
+	bootTimer := time.NewTimer(30 * time.Second)
+	defer bootTimer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-bootTimer.C:
+		runOnce()
+	}
+
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runOnce()
+		}
+	}
 }
 
 type Handler struct {

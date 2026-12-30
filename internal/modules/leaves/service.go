@@ -52,6 +52,23 @@ func leaveTypeAliases(canonical string) []string {
 	}
 }
 
+func filterLeaveTypeAliases(raw string) []string {
+	cleaned := strings.ToLower(strings.TrimSpace(raw))
+	if cleaned == "" || cleaned == "all" {
+		return nil
+	}
+	if canon, ok := canonicalLeaveTypes[cleaned]; ok {
+		return leaveTypeAliases(canon)
+	}
+	return []string{cleaned}
+}
+
+var leaveLikeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func escapeLeaveLikePattern(raw string) string {
+	return leaveLikeEscaper.Replace(raw)
+}
+
 type Service struct {
 	pool    *pgxpool.Pool
 	queries *sqlc.Queries
@@ -378,9 +395,10 @@ func (s *Service) GetDetail(ctx context.Context, caller *middleware.CallerIdenti
 	}, nil
 }
 
-// ListRecords implements GET /api/v1/leaves/records using two set-based queries (zero N+1).
+// ListRecords implements GET /api/v1/leaves/records using parameterized set-based SQL queries (zero N+1, zero memory post-filtering).
 func (s *Service) ListRecords(ctx context.Context, orgID uuid.UUID, in *ListLeaveRecordsInput) (*LeaveRecordsPayloadDto, error) {
-	targetYear := s.clock.Now().Year()
+	now := s.clock.Now()
+	targetYear := now.Year()
 	if in != nil && in.Year >= 2000 && in.Year <= 2100 {
 		targetYear = in.Year
 	}
@@ -394,152 +412,222 @@ func (s *Service) ListRecords(ctx context.Context, orgID uuid.UUID, in *ListLeav
 		rangeEnd = time.Date(targetYear, time.December, 31, 0, 0, 0, 0, time.UTC)
 	}
 
+	curMonthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	curMonthEnd := curMonthStart.AddDate(0, 1, -1)
+	todayIso := now.Format("2006-01-02")
+
 	statusFilter := "approved"
-	if in != nil && strings.TrimSpace(in.Status) != "" {
-		statusFilter = strings.ToLower(strings.TrimSpace(in.Status))
+	var leaveTypeCandidates []string
+	deptFilter := ""
+	searchPattern := ""
+	if in != nil {
+		if st := strings.ToLower(strings.TrimSpace(in.Status)); st != "" {
+			statusFilter = st
+		}
+		leaveTypeCandidates = filterLeaveTypeAliases(in.LeaveType)
+		if dp := strings.ToLower(strings.TrimSpace(in.Department)); dp != "" && dp != "all" {
+			deptFilter = dp
+		}
+		if q := strings.TrimSpace(in.Search); q != "" {
+			searchPattern = "%" + escapeLeaveLikePattern(q) + "%"
+		}
 	}
-
-	const sqlRecords = `
-		SELECT
-			lr.id,
-			lr.code,
-			lr.version,
-			u.id AS emp_id,
-			u.name AS emp_name,
-			u.employee_code,
-			COALESCE(NULLIF(TRIM(u.department_name), ''), 'General') AS dept_name,
-			u.designation,
-			u.avatar_url,
-			lr.leave_type,
-			to_char(lr.start_date, 'YYYY-MM-DD') AS start_date,
-			to_char(lr.end_date, 'YYYY-MM-DD') AS end_date,
-			COALESCE(lr.days_count, 0)::float8 AS days_count,
-			lr.is_half_day,
-			lr.half_day_period,
-			lr.reason,
-			lr.status,
-			lr.approver_id,
-			mgr.name AS approver_name,
-			lr.applied_on
-		FROM leave_requests lr
-		INNER JOIN users u ON u.id = lr.user_id
-		LEFT JOIN users mgr ON mgr.id = lr.approver_id
-		WHERE lr.org_id = $1
-		  AND lr.status <> 'draft'
-		  AND lr.start_date <= $3::date
-		  AND lr.end_date >= $2::date
-		  AND (
-		      $4::text = 'all'
-		      OR ($4::text = 'approved' AND lr.status = 'approved')
-		      OR ($4::text = 'pending' AND lr.status IN ('pending_manager', 'pending_hr'))
-		      OR ($4::text = 'rejected' AND lr.status IN ('rejected', 'cancelled'))
-		  )
-		ORDER BY lr.start_date DESC, lr.applied_on DESC;
-	`
-
-	rows, err := s.pool.Query(
-		ctx,
-		sqlRecords,
-		orgID,
-		rangeStart.Format("2006-01-02"),
-		rangeEnd.Format("2006-01-02"),
-		statusFilter,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("querying leave records: %w", err)
+	hasLeaveTypeFilter := len(leaveTypeCandidates) > 0
+	if leaveTypeCandidates == nil {
+		leaveTypeCandidates = []string{}
 	}
-	defer rows.Close()
 
 	type rawRecord struct {
 		item  LeaveRecordItemDto
 		empID uuid.UUID
 	}
 
-	leaveTypeFilter := ""
-	deptFilter := ""
-	searchFilter := ""
-	if in != nil {
-		if lt := strings.ToLower(strings.TrimSpace(in.LeaveType)); lt != "" && lt != "all" {
-			if canon, ok := canonicalLeaveTypes[lt]; ok {
-				leaveTypeFilter = strings.ToLower(canon)
-			} else {
-				leaveTypeFilter = lt
+	var (
+		collected   []rawRecord
+		empUUIDs    []uuid.UUID
+		departments []string
+		summary     LeaveRecordsSummaryDto
+	)
+
+	g, gctx := errgroup.WithContext(ctx)
+
+	g.Go(func() error {
+		const sqlRecords = `
+			SELECT
+				lr.id,
+				lr.code,
+				lr.version,
+				u.id AS emp_id,
+				u.name AS emp_name,
+				u.employee_code,
+				COALESCE(NULLIF(TRIM(u.department_name), ''), 'General') AS dept_name,
+				u.designation,
+				u.avatar_url,
+				lr.leave_type,
+				to_char(lr.start_date, 'YYYY-MM-DD') AS start_date,
+				to_char(lr.end_date, 'YYYY-MM-DD') AS end_date,
+				COALESCE(lr.days_count, 0)::float8 AS days_count,
+				lr.is_half_day,
+				lr.half_day_period,
+				lr.reason,
+				lr.status,
+				lr.approver_id,
+				mgr.name AS approver_name,
+				lr.applied_on
+			FROM leave_requests lr
+			INNER JOIN users u ON u.id = lr.user_id
+			LEFT JOIN users mgr ON mgr.id = lr.approver_id
+			WHERE lr.org_id = $1
+			  AND lr.status <> 'draft'
+			  AND lr.start_date <= $3::date
+			  AND lr.end_date >= $2::date
+			  AND (
+			      $4::text = 'all'
+			      OR ($4::text = 'approved' AND lr.status = 'approved')
+			      OR ($4::text = 'pending' AND lr.status IN ('pending_manager', 'pending_hr'))
+			      OR ($4::text = 'rejected' AND lr.status IN ('rejected', 'cancelled'))
+			  )
+			  AND ($5::boolean = false OR lower(lr.leave_type) = ANY($6::text[]))
+			  AND ($7::text = '' OR lower(COALESCE(NULLIF(TRIM(u.department_name), ''), 'General')) = $7::text)
+			  AND (
+			      $8::text = ''
+			      OR u.name ILIKE $8 ESCAPE '\'
+			      OR COALESCE(u.employee_code, '') ILIKE $8 ESCAPE '\'
+			      OR COALESCE(NULLIF(TRIM(u.department_name), ''), 'General') ILIKE $8 ESCAPE '\'
+			      OR lr.code ILIKE $8 ESCAPE '\'
+			  )
+			ORDER BY lr.start_date DESC, lr.applied_on DESC;
+		`
+
+		rows, err := s.pool.Query(
+			gctx,
+			sqlRecords,
+			orgID,
+			rangeStart.Format("2006-01-02"),
+			rangeEnd.Format("2006-01-02"),
+			statusFilter,
+			hasLeaveTypeFilter,
+			leaveTypeCandidates,
+			deptFilter,
+			searchPattern,
+		)
+		if err != nil {
+			return fmt.Errorf("querying leave records: %w", err)
+		}
+		defer rows.Close()
+
+		localCollected := make([]rawRecord, 0, 32)
+		empUUIDSet := make(map[uuid.UUID]struct{})
+		localEmpUUIDs := make([]uuid.UUID, 0, 16)
+
+		for rows.Next() {
+			var rec LeaveRecordItemDto
+			var empID uuid.UUID
+			var appUUID *uuid.UUID
+			if scanErr := rows.Scan(
+				&rec.ID,
+				&rec.Code,
+				&rec.Version,
+				&empID,
+				&rec.EmployeeName,
+				&rec.EmployeeCode,
+				&rec.DepartmentName,
+				&rec.Designation,
+				&rec.AvatarURL,
+				&rec.LeaveType,
+				&rec.StartDate,
+				&rec.EndDate,
+				&rec.DaysCount,
+				&rec.IsHalfDay,
+				&rec.HalfDayPeriod,
+				&rec.Reason,
+				&rec.Status,
+				&appUUID,
+				&rec.ApproverName,
+				&rec.AppliedOn,
+			); scanErr != nil {
+				return fmt.Errorf("scanning leave record: %w", scanErr)
+			}
+
+			rec.EmployeeID = empID.String()
+			rec.Status = strings.ToLower(rec.Status)
+			if appUUID != nil {
+				s := appUUID.String()
+				rec.ApproverID = &s
+			}
+
+			if _, seen := empUUIDSet[empID]; !seen {
+				empUUIDSet[empID] = struct{}{}
+				localEmpUUIDs = append(localEmpUUIDs, empID)
+			}
+			rec.EmployeeBalances = []LeaveBalanceDto{}
+			localCollected = append(localCollected, rawRecord{item: rec, empID: empID})
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterating leave records: %w", err)
+		}
+
+		collected = localCollected
+		empUUIDs = localEmpUUIDs
+		return nil
+	})
+
+	g.Go(func() error {
+		const sqlDepts = `
+			SELECT DISTINCT COALESCE(NULLIF(TRIM(u.department_name), ''), 'General') AS dept
+			FROM leave_requests lr
+			INNER JOIN users u ON u.id = lr.user_id
+			WHERE lr.org_id = $1
+			  AND lr.status <> 'draft'
+			ORDER BY dept ASC;
+		`
+		dRows, err := s.pool.Query(gctx, sqlDepts, orgID)
+		if err != nil {
+			return fmt.Errorf("querying leave record departments: %w", err)
+		}
+		defer dRows.Close()
+
+		depts := make([]string, 0, 8)
+		for dRows.Next() {
+			var d string
+			if scanErr := dRows.Scan(&d); scanErr != nil {
+				return fmt.Errorf("scanning leave record department: %w", scanErr)
+			}
+			if d != "" {
+				depts = append(depts, d)
 			}
 		}
-		if dp := strings.ToLower(strings.TrimSpace(in.Department)); dp != "" && dp != "all" {
-			deptFilter = dp
+		if err := dRows.Err(); err != nil {
+			return fmt.Errorf("iterating leave record departments: %w", err)
 		}
-		searchFilter = strings.ToLower(strings.TrimSpace(in.Search))
-	}
+		departments = depts
+		return nil
+	})
 
-	collected := make([]rawRecord, 0, 32)
-	empUUIDSet := make(map[uuid.UUID]struct{})
-	empUUIDs := make([]uuid.UUID, 0, 16)
+	g.Go(func() error {
+		const sqlSummary = `
+			SELECT
+				COUNT(DISTINCT CASE WHEN lr.status = 'approved' AND lr.start_date <= $3::date AND lr.end_date >= $2::date THEN lr.user_id END)::int AS this_month_employees,
+				ROUND(COALESCE(SUM(CASE WHEN lr.status = 'approved' AND lr.start_date <= $3::date AND lr.end_date >= $2::date THEN lr.days_count ELSE 0 END), 0)::numeric, 2)::float8 AS this_month_days,
+				COUNT(DISTINCT CASE WHEN lr.status = 'approved' AND lr.start_date <= $4::date AND lr.end_date >= $4::date THEN lr.user_id END)::int AS on_leave_today
+			FROM leave_requests lr
+			WHERE lr.org_id = $1;
+		`
+		if err := s.pool.QueryRow(
+			gctx,
+			sqlSummary,
+			orgID,
+			curMonthStart.Format("2006-01-02"),
+			curMonthEnd.Format("2006-01-02"),
+			todayIso,
+		).Scan(&summary.ThisMonthEmployees, &summary.ThisMonthDays, &summary.OnLeaveToday); err != nil {
+			return fmt.Errorf("querying leave record summary: %w", err)
+		}
+		return nil
+	})
 
-	for rows.Next() {
-		var rec LeaveRecordItemDto
-		var empID uuid.UUID
-		var appUUID *uuid.UUID
-		if scanErr := rows.Scan(
-			&rec.ID,
-			&rec.Code,
-			&rec.Version,
-			&empID,
-			&rec.EmployeeName,
-			&rec.EmployeeCode,
-			&rec.DepartmentName,
-			&rec.Designation,
-			&rec.AvatarURL,
-			&rec.LeaveType,
-			&rec.StartDate,
-			&rec.EndDate,
-			&rec.DaysCount,
-			&rec.IsHalfDay,
-			&rec.HalfDayPeriod,
-			&rec.Reason,
-			&rec.Status,
-			&appUUID,
-			&rec.ApproverName,
-			&rec.AppliedOn,
-		); scanErr != nil {
-			return nil, fmt.Errorf("scanning leave record: %w", scanErr)
-		}
-
-		rec.EmployeeID = empID.String()
-		rec.Status = strings.ToLower(rec.Status)
-		if appUUID != nil {
-			s := appUUID.String()
-			rec.ApproverID = &s
-		}
-
-		if leaveTypeFilter != "" {
-			recCanon := strings.ToLower(rec.LeaveType)
-			if mapped, ok := canonicalLeaveTypes[recCanon]; ok {
-				recCanon = strings.ToLower(mapped)
-			}
-			if recCanon != leaveTypeFilter {
-				continue
-			}
-		}
-		if deptFilter != "" && strings.ToLower(rec.DepartmentName) != deptFilter {
-			continue
-		}
-		if searchFilter != "" {
-			hay := strings.ToLower(rec.EmployeeName + " " + rec.EmployeeCode + " " + rec.DepartmentName + " " + rec.Code)
-			if !strings.Contains(hay, searchFilter) {
-				continue
-			}
-		}
-
-		if _, seen := empUUIDSet[empID]; !seen {
-			empUUIDSet[empID] = struct{}{}
-			empUUIDs = append(empUUIDs, empID)
-		}
-		rec.EmployeeBalances = []LeaveBalanceDto{}
-		collected = append(collected, rawRecord{item: rec, empID: empID})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterating leave records: %w", err)
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 
 	byUserAll := make(map[string][]LeaveBalanceDto, len(empUUIDs))
@@ -623,8 +711,10 @@ func (s *Service) ListRecords(ctx context.Context, orgID uuid.UUID, in *ListLeav
 	}
 
 	return &LeaveRecordsPayloadDto{
-		Year:    targetYear,
-		Records: records,
+		Year:        targetYear,
+		Departments: departments,
+		Summary:     summary,
+		Records:     records,
 	}, nil
 }
 
@@ -1178,6 +1268,84 @@ func (s *Service) CreateHoliday(ctx context.Context, orgID uuid.UUID, in CreateH
 	}, nil
 }
 
+func (s *Service) UpdateHoliday(ctx context.Context, orgID, holidayID uuid.UUID, in CreateHolidayBody) (*HolidayDto, error) {
+	name := strings.TrimSpace(in.Name)
+	dt, err := timeutil.ParseISODate(strings.TrimSpace(in.Date))
+	if err != nil || name == "" {
+		return nil, httpx.ValidationError("Valid holiday name and YYYY-MM-DD date are required")
+	}
+
+	var branchUUID *uuid.UUID
+	var branchName *string
+	if in.BranchID != nil && strings.TrimSpace(*in.BranchID) != "" {
+		parsed, parseErr := uuid.Parse(strings.TrimSpace(*in.BranchID))
+		if parseErr != nil {
+			return nil, httpx.ValidationError("Invalid branchId")
+		}
+		branchRow, bErr := s.queries.GetBranchByID(ctx, sqlc.GetBranchByIDParams{ID: parsed, OrgID: &orgID})
+		if bErr != nil {
+			if errors.Is(bErr, pgx.ErrNoRows) {
+				return nil, httpx.BadRequest("INVALID_BRANCH", "Selected branch does not belong to your organization")
+			}
+			return nil, bErr
+		}
+		branchUUID = &branchRow.ID
+		branchName = &branchRow.Name
+	}
+
+	const sqlUpdateHoliday = `
+		UPDATE public_holidays
+		SET branch_id = $3,
+		    name = $4,
+		    date = $5,
+		    year = $6,
+		    is_substitute = $7
+		WHERE id = $1 AND org_id = $2
+		RETURNING id, branch_id, name, date, year, is_substitute;
+	`
+	var (
+		updatedID           uuid.UUID
+		updatedBranchID     *uuid.UUID
+		updatedName         string
+		updatedDate         pgtype.Date
+		updatedYear         int32
+		updatedIsSubstitute bool
+	)
+	if err := s.pool.QueryRow(
+		ctx,
+		sqlUpdateHoliday,
+		holidayID,
+		orgID,
+		branchUUID,
+		name,
+		pgtype.Date{Time: dt, Valid: true},
+		int32(dt.Year()),
+		in.IsSubstitute,
+	).Scan(
+		&updatedID,
+		&updatedBranchID,
+		&updatedName,
+		&updatedDate,
+		&updatedYear,
+		&updatedIsSubstitute,
+	); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, httpx.NotFound("Holiday not found")
+		}
+		return nil, fmt.Errorf("updating public holiday: %w", err)
+	}
+
+	return &HolidayDto{
+		ID:           updatedID.String(),
+		Name:         updatedName,
+		Date:         dateStr(updatedDate),
+		Year:         updatedYear,
+		BranchID:     uuidPtrStr(updatedBranchID),
+		BranchName:   branchName,
+		IsSubstitute: updatedIsSubstitute,
+	}, nil
+}
+
 func (s *Service) DeleteHoliday(ctx context.Context, orgID, holidayID uuid.UUID) (*httpx.DeletedIDDto, error) {
 	deleted, err := s.queries.DeletePublicHoliday(ctx, sqlc.DeletePublicHolidayParams{
 		ID:    holidayID,
@@ -1192,9 +1360,16 @@ func (s *Service) DeleteHoliday(ctx context.Context, orgID, holidayID uuid.UUID)
 	return &httpx.DeletedIDDto{ID: deleted.String()}, nil
 }
 
-func calculateWorkingDays(start, end time.Time, _ map[string]struct{}) int {
+func calculateWorkingDays(start, end time.Time, holidaySet map[string]struct{}) int {
 	days := 0
 	for cur := start; !cur.After(end); cur = cur.AddDate(0, 0, 1) {
+		wd := cur.Weekday()
+		if wd == time.Saturday || wd == time.Sunday {
+			continue
+		}
+		if _, isHoliday := holidaySet[cur.Format(timeutil.DateLayout)]; isHoliday {
+			continue
+		}
 		days++
 	}
 	return days

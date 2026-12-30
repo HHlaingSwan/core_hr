@@ -30,9 +30,11 @@ type Config struct {
 	GPSCheck         bool
 	WifiIPCheck      bool
 	AppTimezone      string
-	PublicBaseURL    string
-	UploadsDir       string
-	corsOrigins      []string
+	PublicBaseURL            string
+	UploadsDir               string
+	ActivityLogRetentionDays int
+	AuditLogRetentionDays    int
+	corsOrigins              []string
 }
 
 func (c *Config) IsProduction() bool {
@@ -72,6 +74,19 @@ func Load() (*Config, error) {
 	publicBaseURL := strings.TrimRight(envOrDefault("PUBLIC_BASE_URL", fmt.Sprintf("http://localhost:%d", port)), "/")
 	uploadsDir := envOrDefault("UPLOADS_DIR", "uploads")
 
+	activityRetentionDays := 90
+	if raw := strings.TrimSpace(os.Getenv("ACTIVITY_LOG_RETENTION_DAYS")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 7 && parsed <= 3650 {
+			activityRetentionDays = parsed
+		}
+	}
+	auditRetentionDays := 365
+	if raw := strings.TrimSpace(os.Getenv("AUDIT_LOG_RETENTION_DAYS")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 30 && parsed <= 3650 {
+			auditRetentionDays = parsed
+		}
+	}
+
 	var origins []string
 	if rawOrigins := strings.TrimSpace(os.Getenv("CORS_ORIGINS")); rawOrigins != "" {
 		for part := range strings.SplitSeq(rawOrigins, ",") {
@@ -93,9 +108,11 @@ func Load() (*Config, error) {
 		GPSCheck:         strings.EqualFold(strings.TrimSpace(os.Getenv("GPS_CHECK")), "true"),
 		WifiIPCheck:      strings.EqualFold(strings.TrimSpace(os.Getenv("WIFI_IP_CHECK")), "true"),
 		AppTimezone:      timezone,
-		PublicBaseURL:    publicBaseURL,
-		UploadsDir:       uploadsDir,
-		corsOrigins:      origins,
+		PublicBaseURL:            publicBaseURL,
+		UploadsDir:               uploadsDir,
+		ActivityLogRetentionDays: activityRetentionDays,
+		AuditLogRetentionDays:    auditRetentionDays,
+		corsOrigins:              origins,
 	}
 
 	if cfg.IsProduction() {
